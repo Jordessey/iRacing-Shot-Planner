@@ -44,8 +44,11 @@ fn main() -> eframe::Result {
             Some(format!("Could not load settings: {error}")),
         ),
     };
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/shot-planner.png"))
+        .expect("the embedded window icon must be a valid PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size(settings.window_size)
             .with_min_inner_size([570.0, 460.0])
             .with_window_level(if settings.always_on_top {

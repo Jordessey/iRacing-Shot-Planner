@@ -12,6 +12,7 @@ AppVersion={#AppVersion}
 AppPublisher=Jordessey
 AppPublisherURL=https://github.com/Jordessey/iRacing-Shot-Planner
 DefaultDirName={localappdata}\Programs\{#AppName}
+SetupIconFile=..\assets\shot-planner.ico
 UninstallDisplayIcon={app}\{#AppExe}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest

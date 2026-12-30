@@ -1,6 +1,6 @@
 [package]
 name = "iracing-shot-planner"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 rust-version = "1.92"
 description = "A timeline editor for iRacing replay cameras and recording"
@@ -29,6 +29,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+
+[build-dependencies]
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 encoding_rs = "0.8"
