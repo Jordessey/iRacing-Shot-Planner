@@ -81,7 +81,7 @@ impl Planner {
                 "Project file path"
             });
             if ui
-                .add(egui::TextEdit::singleline(&mut dialog.path).desired_width(f32::INFINITY))
+                .add(text_field(&mut dialog.path).desired_width(f32::INFINITY))
                 .changed()
             {
                 dialog.overwrite = false;
@@ -89,16 +89,16 @@ impl Planner {
             }
             if dialog.task == FileTask::SaveAs {
                 ui.label("Project title");
-                ui.text_edit_singleline(&mut dialog.title);
+                ui.add(text_field(&mut dialog.title));
             }
             if dialog.overwrite {
                 ui.colored_label(
-                    AMBER,
+                    WARN,
                     "A file exists at this path. Choose Replace file to overwrite it.",
                 );
             }
             if let Some(error) = &self.error {
-                ui.colored_label(DANGER, error);
+                ui.colored_label(ERROR, error);
             }
             ui.horizontal(|ui| {
                 let action = match dialog.task {
@@ -107,7 +107,7 @@ impl Planner {
                     FileTask::SaveAs if dialog.overwrite => "Replace file",
                     FileTask::SaveAs => "Save",
                 };
-                if ui.add(primary(action)).clicked() {
+                if primary(ui, action, true).clicked() {
                     close = self.apply_file_dialog(&mut dialog);
                 }
                 if ui.button("Cancel").clicked() {
@@ -201,7 +201,7 @@ impl Planner {
                     "Save the current project before continuing to keep your edits."
                 });
                 if let Some(error) = &self.error {
-                    ui.colored_label(DANGER, error);
+                    ui.colored_label(ERROR, error);
                 }
             }
             ui.horizontal(|ui| {
@@ -212,7 +212,7 @@ impl Planner {
                 } else {
                     "Discard changes"
                 };
-                if ui.button(RichText::new(label).color(DANGER)).clicked() {
+                if ui.button(RichText::new(label).color(ERROR)).clicked() {
                     close = true;
                     if action == "close" {
                         self.finish_close(ctx);
@@ -223,7 +223,7 @@ impl Planner {
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
-                if action == "close" && ui.add(primary("Save")).clicked() {
+                if action == "close" && primary(ui, "Save", true).clicked() {
                     close = self.save_before_close(ctx);
                 }
             });
@@ -304,11 +304,11 @@ impl Planner {
         let available = !self.status.running && self.status.recording.is_none();
         if !available {
             ui.colored_label(
-                AMBER,
+                WARN,
                 "Pause the sequence and stop capture to edit settings.",
             );
         }
-        ui.add_enabled_ui(available, |ui| {
+        ui.themed_section(available, |ui| {
             let width = ui.available_width();
             if width >= 760.0 {
                 ui.horizontal_top(|ui| {
@@ -327,9 +327,9 @@ impl Planner {
                 self.recorder_selector(ui, &mut draft);
                 self.recorder_panel(ui, &mut draft);
             }
-            card(PANEL, 10).show(ui, |ui| {
+            card(SURFACE).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Workspace").strong());
+                ui.heading("Workspace");
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut draft.always_on_top, "Keep on top");
@@ -351,13 +351,10 @@ impl Planner {
                 });
             });
             if let Some(error) = &self.error {
-                ui.colored_label(DANGER, error);
+                ui.colored_label(ERROR, error);
             }
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(self.shortcut_entry.is_none(), primary("Save settings"))
-                    .clicked()
-                {
+                if primary(ui, "Save settings", self.shortcut_entry.is_none()).clicked() {
                     if let Err(error) =
                         storage::save_settings(&self.root.join("settings.json"), &draft)
                     {
@@ -407,9 +404,9 @@ impl Planner {
     }
 
     fn recorder_selector(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
-        card(PANEL, 10).show(ui, |ui| {
+        card(SURFACE).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Recording Integration").strong());
+            ui.heading("Recording Integration");
             ui.separator();
             for mode in Recorder::ALL {
                 if ui
@@ -431,9 +428,9 @@ impl Planner {
     }
 
     fn recorder_panel(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
-        card(PANEL, 10).show(ui, |ui| {
+        card(SURFACE).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(draft.recorder.label()).strong());
+            ui.heading(draft.recorder.label());
             ui.separator();
                 match draft.recorder {
                     Recorder::Obs => ui.colored_label(MUTED, "In OBS, enable WebSocket Server Settings from the Tools menu."),
@@ -449,7 +446,7 @@ impl Planner {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("OBS password");
-                        edited |= ui.add(egui::TextEdit::singleline(&mut draft.obs.password)
+                        edited |= ui.add(text_field(&mut draft.obs.password)
                             .desired_width(180.0).password(!self.reveal_obs_password).hint_text("If required")).changed();
                         let label = if self.reveal_obs_password { "Hide" } else { "Show" };
                         if ui.button(label).on_hover_text("Toggle OBS password visibility").clicked() {
@@ -461,7 +458,7 @@ impl Planner {
                         self.obs_test_id = self.obs_test_id.wrapping_add(1);
                         self.obs_test_pending = false;
                     }
-                    if ui.add_enabled(!self.obs_test_pending, egui::Button::new("Test Connection")).clicked() {
+                    if ui.themed_widget(!self.obs_test_pending, egui::Button::new("Test Connection")).clicked() {
                         self.obs_test_id = self.obs_test_id.wrapping_add(1);
                         self.send(Intent::TestObs { id: self.obs_test_id, settings: draft.obs.clone() });
                         self.obs_test_pending = self.error.is_none();
@@ -472,12 +469,12 @@ impl Planner {
                     {
                         self.obs_test_pending = false;
                         match result {
-                            Ok(()) => badge(ui, "Connected to OBS WebSocket", GREEN),
-                            Err(error) => { ui.colored_label(DANGER, error); }
+                            Ok(()) => badge(ui, "Connected to OBS WebSocket", OK),
+                            Err(error) => { ui.colored_label(ERROR, error); }
                         }
                     }
                 }
-                    if self.obs_test_pending { badge(ui, "Connecting to OBS", AMBER); }
+                    if self.obs_test_pending { badge(ui, "Connecting to OBS", WARN); }
                 if draft.recorder == Recorder::InSim
                     && ui.checkbox(&mut draft.native_hotkeys, "Use recording hotkeys instead of SDK commands").changed()
                 {
@@ -491,7 +488,7 @@ impl Planner {
                     for (start, binding, default) in [(true, &mut *on, default_on), (false, &mut *off, default_off)] {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(if start { "Start recording" } else { "Stop recording" });
-                            ui.monospace(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
+                            ui.label(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
                             let capture = if self.shortcut_capture == Some(start) { "Press shortcut (Esc cancels)" } else { "Record shortcut" };
                             if ui.button(capture).clicked() {
                                 self.shortcut_entry = None;
@@ -502,12 +499,12 @@ impl Planner {
                                 self.shortcut_entry = Some((start, binding.as_ref().map_or_else(String::new, Shortcut::label)));
                                 self.error = None;
                             }
-                            if ui.small_button("Clear").clicked() {
+                            if ui.button("Clear").clicked() {
                                 *binding = None;
                                 self.shortcut_capture = None;
                                 self.shortcut_entry = None;
                             }
-                            if ui.small_button("Default").clicked() {
+                            if ui.button("Default").clicked() {
                                 *binding = default.clone();
                                 self.shortcut_capture = None;
                                 self.shortcut_entry = None;
@@ -518,7 +515,7 @@ impl Planner {
                         {
                             let mut keep = true;
                             ui.horizontal_wrapped(|ui| {
-                                let input = ui.add(egui::TextEdit::singleline(&mut text)
+                                let input = ui.add(text_field(&mut text)
                                     .hint_text("F21 or Ctrl+Shift+R").desired_width(180.0));
                                 let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                                 if ui.button("Apply shortcut").clicked() || enter {
@@ -540,7 +537,7 @@ impl Planner {
                         }
                     }
                     if on.is_some() && on == off {
-                        ui.colored_label(AMBER, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
+                        ui.colored_label(WARN, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
                     }
                 }
         });

@@ -1,7 +1,8 @@
 mod dialogs;
+mod theme;
 mod timeline;
 
-use eframe::egui::{self, Color32, Key, RichText};
+use eframe::egui::{self, Key, RichText};
 use iracing_shot_planner::{
     backend::{Command, Search, Snapshot, Speed},
     domain::{
@@ -13,20 +14,7 @@ use iracing_shot_planner::{
 };
 use std::{path::PathBuf, time::Duration};
 
-const BACKGROUND: Color32 = Color32::from_rgb(16, 24, 39);
-const PANEL: Color32 = Color32::from_rgb(25, 38, 58);
-const SURFACE: Color32 = Color32::from_rgb(32, 49, 72);
-const LINE: Color32 = Color32::from_rgb(52, 68, 92);
-const TEXT: Color32 = Color32::from_rgb(243, 246, 251);
-const MUTED: Color32 = Color32::from_rgb(170, 184, 205);
-const AMBER: Color32 = Color32::from_rgb(247, 189, 96);
-const BLUE: Color32 = Color32::from_rgb(119, 171, 255);
-const GREEN: Color32 = Color32::from_rgb(102, 213, 145);
-const DANGER: Color32 = Color32::from_rgb(255, 126, 143);
-
-const ACCENT: Color32 = Color32::from_rgb(41, 103, 219);
-const SELECTED: Color32 = Color32::from_rgb(30, 75, 149);
-const RECORD: Color32 = Color32::from_rgb(180, 35, 57);
+use theme::*;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
@@ -150,7 +138,7 @@ impl Planner {
         demo: bool,
         notice: Option<String>,
     ) -> std::io::Result<Self> {
-        configure_style(&cc.egui_ctx);
+        theme::install(&cc.egui_ctx);
         let mut state = Self {
             worker: Worker::spawn(demo)?,
             root,
@@ -396,11 +384,11 @@ impl Planner {
             .on_hover_text(&self.project.title);
             let snap = self.status.snapshot.as_ref();
             let (state, tint) = match snap {
-                _ if self.status.demo => ("Demo mode", BLUE),
-                Some(snap) if !snap.session.replay => ("Live session", AMBER),
-                Some(_) => ("Connected · Saved replay", GREEN),
-                None if self.live_seen => ("Not connected", AMBER),
-                None => ("Waiting for saved replay", AMBER),
+                _ if self.status.demo => ("Demo mode", FOCUS),
+                Some(snap) if !snap.session.replay => ("Live session", WARN),
+                Some(_) => ("Connected · Saved replay", OK),
+                None if self.live_seen => ("Not connected", WARN),
+                None => ("Waiting for saved replay", WARN),
             };
             badge(ui, state, tint);
             if let Some(snap) = snap
@@ -410,7 +398,7 @@ impl Planner {
             }
             if cfg!(windows)
                 && ui
-                    .add_enabled(
+                    .themed_widget(
                         self.status.recording.is_none(),
                         egui::Button::new(if self.status.demo {
                             "Connect to iRacing"
@@ -440,7 +428,7 @@ impl Planner {
                 let available =
                     tab != Tab::Settings || !self.status.running && self.status.recording.is_none();
                 let button = egui::Button::selectable(self.tab == tab, label);
-                if ui.add_enabled(available, button).clicked() {
+                if ui.themed_widget(available, button).clicked() {
                     self.change_tab(tab);
                 }
             }
@@ -455,11 +443,11 @@ impl Planner {
                 .as_ref()
                 .is_some_and(|snap| snap.speed.value != 0);
             let (state, tint) = if self.status.waiting {
-                ("Waiting for replay seek", AMBER)
+                ("Waiting for replay seek", WARN)
             } else if self.status.running {
-                ("Sequence running", BLUE)
+                ("Sequence running", FOCUS)
             } else if playing {
-                ("Playing", BLUE)
+                ("Playing", FOCUS)
             } else if self.replay_ready() {
                 ("Paused", MUTED)
             } else {
@@ -471,23 +459,23 @@ impl Planner {
             }
             if let Some(recording) = self.status.recording {
                 let (label, tint) = match recording {
-                    "OBS recording" => ("OBS · Recording confirmed", GREEN),
+                    "OBS recording" => ("OBS · Recording confirmed", OK),
                     "ShadowPlay recording requested" => {
-                        ("ShadowPlay · Shortcut sent, unconfirmed", AMBER)
+                        ("ShadowPlay · Shortcut sent, unconfirmed", WARN)
                     }
                     "iRacing recording shortcut sent" => {
-                        ("iRacing · Shortcut sent, unconfirmed", AMBER)
+                        ("iRacing · Shortcut sent, unconfirmed", WARN)
                     }
-                    "iRacing recording" => ("iRacing · Recording confirmed", GREEN),
-                    _ => (recording, AMBER),
+                    "iRacing recording" => ("iRacing · Recording confirmed", OK),
+                    _ => (recording, WARN),
                 };
                 badge(ui, label, tint);
             }
             if let Some((group, member)) = &self.status.rotation {
-                badge(ui, &self.rotation_label(group, *member), BLUE);
+                badge(ui, &self.rotation_label(group, *member), FOCUS);
             }
             if let Some(error) = self.error.as_ref().or(self.status.error.as_ref()) {
-                ui.colored_label(DANGER, error);
+                ui.colored_label(ERROR, error);
             } else if self
                 .status
                 .screenshot_requested
@@ -575,18 +563,18 @@ impl eframe::App for Planner {
         }
 
         egui::TopBottomPanel::top("menu")
-            .frame(panel_frame(PANEL, 8))
+            .frame(panel_frame(SURFACE, HEADER_MARGIN))
             .show(ctx, |ui| self.heading(ui));
         egui::TopBottomPanel::bottom("status")
-            .frame(panel_frame(PANEL, 6))
+            .frame(panel_frame(SURFACE, STATUS_MARGIN))
             .show(ctx, |ui| self.footer(ui));
         if self.tab == Tab::Sequence {
             egui::TopBottomPanel::bottom("replay transport")
-                .frame(panel_frame(BACKGROUND, 0).inner_margin(egui::Margin::symmetric(10, 5)))
+                .frame(panel_frame(BACKGROUND, TRANSPORT_MARGIN))
                 .show(ctx, |ui| self.transport_bar(ui));
         }
         egui::CentralPanel::default()
-            .frame(panel_frame(BACKGROUND, 10))
+            .frame(panel_frame(BACKGROUND, WORKSPACE_MARGIN))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("workspace", self.tab as u8))
@@ -626,69 +614,6 @@ impl eframe::App for Planner {
             log::warn!("Saving settings: {error}");
         }
     }
-}
-
-fn panel_frame(color: Color32, margin: i8) -> egui::Frame {
-    egui::Frame::new()
-        .fill(color)
-        .inner_margin(egui::Margin::same(margin))
-}
-
-fn card(color: Color32, margin: i8) -> egui::Frame {
-    panel_frame(color, margin)
-        .corner_radius(4)
-        .stroke(egui::Stroke::new(1.0, LINE))
-}
-
-fn configure_style(ctx: &egui::Context) {
-    let mut visual = egui::Visuals::dark();
-    visual.panel_fill = BACKGROUND;
-    visual.window_fill = PANEL;
-    visual.extreme_bg_color = BACKGROUND;
-    visual.faint_bg_color = SURFACE;
-    visual.override_text_color = Some(TEXT);
-    visual.widgets.inactive.weak_bg_fill = SURFACE;
-    visual.widgets.inactive.bg_fill = SURFACE;
-    visual.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 65, 95);
-    visual.widgets.hovered.bg_fill = visual.widgets.hovered.weak_bg_fill;
-    visual.widgets.hovered.fg_stroke.color = TEXT;
-    visual.widgets.active.fg_stroke.color = TEXT;
-    visual.widgets.active.bg_stroke = egui::Stroke::new(1.0, BLUE);
-    visual.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, LINE);
-    visual.widgets.inactive.fg_stroke.color = TEXT;
-    visual.widgets.open.bg_fill = SURFACE;
-    visual.widgets.open.bg_stroke = egui::Stroke::new(1.0, LINE);
-    visual.selection.bg_fill = SELECTED;
-    visual.selection.stroke = egui::Stroke::new(1.0, BLUE);
-    ctx.set_visuals(visual);
-    ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
-        style.spacing.interact_size.y = 27.0;
-        for widget in [
-            &mut style.visuals.widgets.inactive,
-            &mut style.visuals.widgets.hovered,
-            &mut style.visuals.widgets.active,
-            &mut style.visuals.widgets.open,
-        ] {
-            widget.corner_radius = 4.into();
-        }
-    });
-}
-
-fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).strong().color(TEXT)).fill(ACCENT)
-}
-
-fn badge(ui: &mut egui::Ui, label: &str, tint: Color32) {
-    egui::Frame::new()
-        .fill(tint.gamma_multiply(0.10))
-        .stroke(egui::Stroke::new(1.0, tint.gamma_multiply(0.55)))
-        .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(label).small().strong().color(tint));
-        });
 }
 
 fn time_code(frame: Frame) -> String {
