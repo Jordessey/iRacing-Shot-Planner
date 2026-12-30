@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: iRacing Shot Planner documentation
+    url: https://github.com/Jordessey/iRacing-Shot-Planner#readme
+    about: Check setup instructions and examples for telemetry, recording agent and game actions.
