@@ -24,7 +24,7 @@ On Windows, launch `target/release/iracing-shot-planner.exe` with an iRacing rep
 2. Select **Camera cut**, choose a car and a camera or group, and add the event. Select a row to edit its frame, target, or enabled state. Double-click it or select **Go to event** to preview the saved choice.
 3. Choose **Sequence action → Jump to Next Sequence Action** to jump forward to the next enabled camera or recording action. A jump without a destination stays inactive. Existing frame-skip events use this name when opened.
 4. Rewind and select **Preview**, or press Play in iRacing with the project loaded. Starting between cuts restores the latest shot. Preview leaves recorder controls idle.
-5. Use **Camera groups** to choose the cameras, timing, and camera order separately. Set a fixed interval of 3–6 seconds or random intervals in that range. **Sequential** loops in list order. **Random** chooses any member other than the current one. Each activation starts on the first camera, keeps the same car, and continues rotating until another cut takes over or playback stops.
+5. Use **Camera groups** to choose the cameras, timing, and camera order separately. Set a fixed interval of 5–60 seconds, or choose a random minimum and maximum between 5 and 120 seconds (for example, 15–90 seconds). Shot Planner picks a new wait inside that range for every camera change. Existing fixed intervals under 5 seconds load as 5 seconds, and existing random intervals load with a 5–6-second range. **Sequential** loops in list order. **Random** chooses any member other than the current one. Each activation starts on the first camera, keeps the same car, and continues rotating until another cut takes over or playback stops.
 
 Space starts or pauses preview, Left and Right step one frame, and Ctrl+S saves. Tab and Shift+Tab move focus through the editor. On narrow windows the inspector moves below the event list.
 
@@ -44,9 +44,9 @@ From **Sequence action**, add **Start Recording** and **Stop Recording** at the 
 
 ## Build an installer and draft a release
 
-GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.3`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.4`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
-To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.3 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.4 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
 
 ## Windows acceptance checks
 

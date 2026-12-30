@@ -275,6 +275,11 @@ impl Engine {
 fn delay_frames(group: &Group, rng: &mut SmallRng) -> Frame {
     match group.interval {
         Interval::Fixed { seconds } => Frame::from(seconds) * REPLAY_FPS,
-        Interval::Random => rng.random_range(3 * REPLAY_FPS..=6 * REPLAY_FPS),
+        Interval::Random {
+            min_seconds,
+            max_seconds,
+        } => rng.random_range(
+            Frame::from(min_seconds) * REPLAY_FPS..=Frame::from(max_seconds) * REPLAY_FPS,
+        ),
     }
 }

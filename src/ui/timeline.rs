@@ -1,4 +1,7 @@
 use super::*;
+use iracing_shot_planner::domain::{
+    MAX_FIXED_CAMERA_INTERVAL, MAX_RANDOM_CAMERA_INTERVAL, MIN_CAMERA_INTERVAL,
+};
 use std::ops::Bound::{Excluded, Unbounded};
 
 impl Planner {
@@ -678,7 +681,7 @@ impl Planner {
                     source: None,
                     name: String::new(),
                     cameras: vec![self.current_camera().unwrap_or_default()],
-                    interval: Interval::Fixed { seconds: 4 },
+                    interval: Interval::DEFAULT_FIXED,
                     order: CameraOrder::Sequential,
                 });
             }
@@ -709,15 +712,27 @@ impl Planner {
                     ui.label("Group name");
                     ui.text_edit_singleline(&mut draft.name);
                     ui.horizontal_wrapped(|ui| {
-                        let random = draft.interval == Interval::Random;
+                        let random = matches!(draft.interval, Interval::Random { .. });
                         if ui.radio(!random, "Fixed interval").clicked() && random {
-                            draft.interval = Interval::Fixed { seconds: 4 };
+                            draft.interval = Interval::DEFAULT_FIXED;
                         }
-                        if ui.radio(random, "Random 3–6 seconds").clicked() {
-                            draft.interval = Interval::Random;
+                        if ui.radio(random, "Random interval").clicked() && !random {
+                            draft.interval = Interval::DEFAULT_RANDOM;
                         }
-                        if let Interval::Fixed { seconds } = &mut draft.interval {
-                            ui.add(egui::DragValue::new(seconds).range(3..=6).suffix(" s"));
+                    });
+                    ui.horizontal_wrapped(|ui| match &mut draft.interval {
+                        Interval::Fixed { seconds } => {
+                            ui.label("Wait");
+                            ui.add(egui::DragValue::new(seconds)
+                                .range(MIN_CAMERA_INTERVAL..=MAX_FIXED_CAMERA_INTERVAL).suffix(" s"));
+                        }
+                        Interval::Random { min_seconds, max_seconds } => {
+                            ui.label("Minimum wait");
+                            ui.add(egui::DragValue::new(min_seconds)
+                                .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL).suffix(" s"));
+                            ui.label("Maximum wait");
+                            ui.add(egui::DragValue::new(max_seconds)
+                                .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL).suffix(" s"));
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -823,6 +838,10 @@ impl Planner {
             || draft.cameras.iter().any(|camera| camera.trim().is_empty())
         {
             self.error = Some("Give the group a name and choose at least one camera".into());
+            return false;
+        }
+        if let Err(error) = draft.interval.validate() {
+            self.error = Some(error);
             return false;
         }
         if draft.source.as_deref() != Some(name) && self.project.groups.contains_key(name) {

@@ -159,17 +159,17 @@ fn starting_inside_timeline_restores_shot_without_replaying_past_skip() {
 }
 
 #[test]
-fn fixed_rotation_wraps_and_a_timeline_cut_wins_at_the_same_frame() {
+fn fixed_sixty_second_rotation_wraps_and_a_timeline_cut_wins_at_the_same_frame() {
     let now = Instant::now();
-    let mut project = group_project(Interval::Fixed { seconds: 3 });
-    project.nodes.insert(720, cut("Helicopter"));
+    let mut project = group_project(Interval::Fixed { seconds: 60 });
+    project.nodes.insert(14400, cut("Helicopter"));
     let mut engine = Engine::new(project, 0, 42).unwrap();
     for (frame, expected) in [
         (0, "Trackside"),
-        (180, "Chase"),
-        (360, "Cockpit"),
-        (540, "Trackside"),
-        (720, "Helicopter"),
+        (3600, "Chase"),
+        (7200, "Cockpit"),
+        (10800, "Trackside"),
+        (14400, "Helicopter"),
     ] {
         assert_eq!(
             engine.tick(frame, Speed::PLAY, now).unwrap(),
@@ -180,14 +180,22 @@ fn fixed_rotation_wraps_and_a_timeline_cut_wins_at_the_same_frame() {
 }
 
 #[test]
-fn random_rotation_uses_replay_time_and_resamples_between_three_and_six_seconds() {
+fn random_rotation_uses_replay_time_and_resamples_between_configured_bounds() {
     let now = Instant::now();
-    let mut engine = Engine::new(group_project(Interval::Random), 0, 3).unwrap();
+    let mut engine = Engine::new(
+        group_project(Interval::Random {
+            min_seconds: 15,
+            max_seconds: 90,
+        }),
+        0,
+        3,
+    )
+    .unwrap();
     let mut delays = Vec::new();
     let mut previous = 0;
     let expected = ["Trackside", "Chase", "Cockpit"];
     engine.tick(0, Speed::PLAY, now).unwrap();
-    for frame in 1..=6000 {
+    for frame in 1..=70_000 {
         assert!(
             engine
                 .tick(frame, Speed::PAUSE, now + Duration::from_secs(120))
@@ -199,7 +207,7 @@ fn random_rotation_uses_replay_time_and_resamples_between_three_and_six_seconds(
             .unwrap();
         if !step.is_empty() {
             let delay = frame - previous;
-            assert!((180..=360).contains(&delay));
+            assert!((900..=5400).contains(&delay));
             delays.push(delay);
             assert_eq!(step, [command(expected[delays.len() % 3])]);
             previous = frame;
@@ -227,12 +235,15 @@ fn long_timeline_processes_each_due_frame_without_reapplying_shots() {
 fn project_and_hotkeys_round_trip_and_invalid_updates_keep_prior_saves() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sessions/42.shotplan.json");
-    let mut project = group_project(Interval::Random);
+    let mut project = group_project(Interval::Random {
+        min_seconds: 15,
+        max_seconds: 90,
+    });
     project.session_id = Some(42);
     storage::save_project(&path, &project).unwrap();
     assert_eq!(storage::load_project(&path).unwrap(), project);
     let mut invalid = project.clone();
-    invalid.groups.get_mut("rotation").unwrap().interval = Interval::Fixed { seconds: 7 };
+    invalid.groups.get_mut("rotation").unwrap().interval = Interval::Fixed { seconds: 61 };
     assert!(storage::save_project(&path, &invalid).is_err());
     assert_eq!(storage::load_project(&path).unwrap(), project);
     fs::write(dir.path().join("corrupt.json"), b"{").unwrap();
@@ -445,7 +456,7 @@ fn jump_lands_on_recording_action_and_keeps_effect_order() {
 
 #[test]
 fn random_camera_order_uses_fixed_interval_without_immediate_repeats() {
-    let mut project = group_project(Interval::Fixed { seconds: 3 });
+    let mut project = group_project(Interval::Fixed { seconds: 5 });
     let group = project.groups.get_mut("rotation").unwrap();
     group.order = CameraOrder::Random;
     group.cameras.push("Helicopter".into());
@@ -455,7 +466,7 @@ fn random_camera_order_uses_fixed_interval_without_immediate_repeats() {
     let mut previous = None;
     let mut members = std::collections::BTreeSet::new();
     for index in 0..30 {
-        let effects = engine.tick(index * 180, Speed::PLAY, now).unwrap();
+        let effects = engine.tick(index * 300, Speed::PLAY, now).unwrap();
         let [Effect::Replay(Command::Cut { camera, .. })] = effects.as_slice() else {
             panic!("Expected one camera change, got {effects:?}");
         };
@@ -471,7 +482,7 @@ fn random_camera_order_uses_fixed_interval_without_immediate_repeats() {
 fn one_group_cycles_all_four_cameras_when_replay_transport_starts() {
     let worker = Worker::spawn(true).unwrap();
     wait(&worker, |status| status.snapshot.is_some());
-    let mut project = group_project(Interval::Fixed { seconds: 3 });
+    let mut project = group_project(Interval::Fixed { seconds: 5 });
     project
         .groups
         .get_mut("rotation")
@@ -548,6 +559,7 @@ fn v010_project_without_camera_order_and_old_settings_still_load() {
     let groups = old["groups"].as_object_mut().unwrap();
     for group in groups.values_mut() {
         group.as_object_mut().unwrap().remove("order");
+        group["interval"] = serde_json::json!({"mode":"fixed","seconds":4});
     }
     fs::write(&project_path, old.to_string()).unwrap();
     let project = storage::load_project(&project_path).unwrap();
@@ -556,6 +568,19 @@ fn v010_project_without_camera_order_and_old_settings_still_load() {
         CameraOrder::Sequential
     );
     assert_eq!(project.skip_destination(1_680), Some(2_460));
+    assert_eq!(
+        project.groups["Broadcast rotation"].interval,
+        Interval::DEFAULT_FIXED
+    );
+    old["groups"]["Broadcast rotation"]["interval"] = serde_json::json!({"mode":"random"});
+    fs::write(&project_path, old.to_string()).unwrap();
+    assert_eq!(
+        storage::load_project(&project_path).unwrap().groups["Broadcast rotation"].interval,
+        Interval::Random {
+            min_seconds: 5,
+            max_seconds: 6
+        }
+    );
 
     let settings_path = dir.path().join("settings.json");
     fs::write(
@@ -591,4 +616,45 @@ fn obs_settings_migrate_from_hotkeys_and_save_the_port_without_the_password() {
     assert_eq!(loaded.obs.port, 4567);
     assert!(loaded.obs.password.is_empty());
     assert!(!format!("{settings:?}").contains("fixture-only"));
+}
+
+#[test]
+fn camera_interval_rejects_out_of_range_values_and_inverted_bounds() {
+    for invalid in [
+        Interval::Fixed { seconds: 4 },
+        Interval::Fixed { seconds: 61 },
+        Interval::Random {
+            min_seconds: 4,
+            max_seconds: 90,
+        },
+        Interval::Random {
+            min_seconds: 15,
+            max_seconds: 121,
+        },
+        Interval::Random {
+            min_seconds: 90,
+            max_seconds: 15,
+        },
+    ] {
+        assert!(Engine::new(group_project(invalid), 0, 42).is_err());
+    }
+    let now = Instant::now();
+    let mut engine = Engine::new(
+        group_project(Interval::Random {
+            min_seconds: 120,
+            max_seconds: 120,
+        }),
+        0,
+        42,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.tick(0, Speed::PLAY, now).unwrap(),
+        [command("Trackside")]
+    );
+    assert!(engine.tick(7199, Speed::PLAY, now).unwrap().is_empty());
+    assert_eq!(
+        engine.tick(7200, Speed::PLAY, now).unwrap(),
+        [command("Chase")]
+    );
 }

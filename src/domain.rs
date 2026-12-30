@@ -38,11 +38,68 @@ pub struct Node {
     pub event: Event,
 }
 
+pub const MIN_CAMERA_INTERVAL: u8 = 5;
+pub const MAX_FIXED_CAMERA_INTERVAL: u8 = 60;
+pub const MAX_RANDOM_CAMERA_INTERVAL: u8 = 120;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Interval {
-    Fixed { seconds: u8 },
-    Random,
+    Fixed {
+        seconds: u8,
+    },
+    Random {
+        #[serde(default = "default_random_min")]
+        min_seconds: u8,
+        #[serde(default = "default_random_max")]
+        max_seconds: u8,
+    },
+}
+
+const fn default_random_min() -> u8 {
+    MIN_CAMERA_INTERVAL
+}
+const fn default_random_max() -> u8 {
+    6
+}
+
+impl Interval {
+    pub const DEFAULT_FIXED: Self = Self::Fixed {
+        seconds: MIN_CAMERA_INTERVAL,
+    };
+    pub const DEFAULT_RANDOM: Self = Self::Random {
+        min_seconds: default_random_min(),
+        max_seconds: default_random_max(),
+    };
+
+    pub fn validate(self) -> Result<(), String> {
+        match self {
+            Self::Fixed { seconds }
+                if !(MIN_CAMERA_INTERVAL..=MAX_FIXED_CAMERA_INTERVAL).contains(&seconds) =>
+            {
+                Err(format!(
+                    "Fixed interval must be {MIN_CAMERA_INTERVAL}–{MAX_FIXED_CAMERA_INTERVAL} seconds"
+                ))
+            }
+            Self::Random {
+                min_seconds,
+                max_seconds,
+            } if !(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL).contains(&min_seconds)
+                || !(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL).contains(&max_seconds) =>
+            {
+                Err(format!(
+                    "Random interval bounds must be {MIN_CAMERA_INTERVAL}–{MAX_RANDOM_CAMERA_INTERVAL} seconds"
+                ))
+            }
+            Self::Random {
+                min_seconds,
+                max_seconds,
+            } if min_seconds > max_seconds => {
+                Err("Random minimum interval must be at most the maximum".into())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,13 +151,10 @@ impl Project {
             {
                 return Err(format!("Group ‘{name}’ needs a name and camera members"));
             }
-            if let Interval::Fixed { seconds } = group.interval
-                && !(3..=6).contains(&seconds)
-            {
-                return Err(format!(
-                    "Group ‘{name}’ needs an interval from 3 to 6 seconds"
-                ));
-            }
+            group
+                .interval
+                .validate()
+                .map_err(|error| format!("Group ‘{name}’: {error}"))?;
         }
         for (&frame, node) in &self.nodes {
             if frame > MAX_FRAME {
@@ -136,7 +190,7 @@ impl Project {
             "Broadcast rotation".into(),
             Group {
                 cameras: ["Trackside", "Chase", "Cockpit"].map(str::to_owned).into(),
-                interval: Interval::Fixed { seconds: 4 },
+                interval: Interval::DEFAULT_FIXED,
                 order: CameraOrder::Sequential,
             },
         );

@@ -67,7 +67,16 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), StorageError> {
 }
 
 pub fn load_project(path: &Path) -> Result<Project, StorageError> {
-    let project: Project = read_json(path)?;
+    let mut project: Project = read_json(path)?;
+    for group in project.groups.values_mut() {
+        // Previous releases allowed fixed intervals of 3 or 4 seconds.
+        if matches!(
+            group.interval,
+            crate::domain::Interval::Fixed { seconds: 3..=4 }
+        ) {
+            group.interval = crate::domain::Interval::DEFAULT_FIXED;
+        }
+    }
     project.validate().map_err(StorageError::Invalid)?;
     Ok(project)
 }
