@@ -20,10 +20,10 @@ On Windows, launch `target/release/iracing-shot-planner.exe` with an iRacing rep
 
 ## Plan a sequence
 
-1. Use the ruler, frame entry, frame steps, or Navigate menu to reach the desired frame. The ruler uses minutes, seconds, and frames at 60 replay frames per second.
+1. Use the ruler and playback controls at the bottom of **Sequence** to reach the desired frame. Enter a frame directly, use the frame step buttons, or choose a destination type in the **Navigate by** menu. The ruler uses hours, minutes, seconds, and frames at 60 replay frames per second.
 2. In **Sequence**, choose **Add Action → Camera cut**, select a car and a camera or group, and click **Add event**. Select a row to edit its frame, target, or enabled state. Double-click it or select **Go to event** to preview the saved choice.
 3. Choose **Add Action → Jump to Next Sequence Action** to jump forward to the next enabled camera or recording action. A jump without a destination stays inactive. Existing frame-skip events use this name when opened.
-4. Rewind and select **Preview**, or press Play in iRacing with the project loaded. Starting between cuts restores the latest shot. Preview leaves recorder controls idle.
+4. Rewind and use the blue play button to start preview, or press Play in iRacing with the project loaded. Starting between cuts restores the latest shot. Preview leaves recorder controls idle.
 5. Use **Camera groups** to choose the cameras, timing, and camera order separately. Set a fixed interval of 5–60 seconds, or choose a random minimum and maximum between 5 and 120 seconds (for example, 15–90 seconds). Shot Planner picks a new wait inside that range for every camera change. Existing fixed intervals under 5 seconds load as 5 seconds, and existing random intervals load with a 5–6-second range. **Sequential** loops in list order. **Random** chooses any member other than the current one. Each activation starts on the first camera, keeps the same car, and continues rotating until another cut takes over or playback stops.
 
 Space starts or pauses preview, Left and Right step one frame, and Ctrl+S saves. Tab and Shift+Tab move focus through the editor. On narrow windows the inspector moves below the event list.
@@ -40,13 +40,13 @@ On Windows, the default data directory is `%LOCALAPPDATA%/iRacing Shot Planner`.
 - **OBS Studio.** In OBS 28 or newer, go to **Tools → WebSocket Server Settings** and enable the WebSocket server. Select **OBS Studio** in Shot Planner, enter the OBS port (default `4455`) and password if required, then click **Test connection** and save. Shot Planner connects to OBS on the same computer. It saves the port and keeps the password in memory until the app closes.
 - **NVIDIA ShadowPlay.** Enable recording in the NVIDIA overlay. Choose **NVIDIA ShadowPlay** in Shot Planner and record the matching shortcut. If NVIDIA intercepts the keypress, click **Type shortcut**, enter the binding (for example, `F21`), and click **Apply shortcut**. For a toggle, set the same key for Start and Stop, then save settings. The default is Alt+F9 for both.
 
-From **Add Action**, add **Start Recording** and **Stop Recording** at the frames where you want the capture to begin and end. Rewind before Start Recording and select **Run with Recording**. A stop event ends capture while replay playback and camera changes continue. The toolbar can still stop capture manually. Stopping the sequence, closing the app, or losing the replay connection attempts to stop capture as cleanup. OBS status is confirmed over WebSocket. Shortcut-based recorder status reports that Shot Planner sent the requested shortcut.
+From **Add Action**, add **Start Recording** and **Stop Recording** at the frames where you want the capture to begin and end. Rewind before Start Recording and select **Run with Recording**. In short, narrow windows the capture actions are in the toolbar's **Recording** menu. A stop event ends capture while replay playback and camera changes continue. The toolbar can still stop capture manually. Stopping the sequence, closing the app, or losing the replay connection attempts to stop capture as cleanup. OBS status is confirmed over WebSocket. Shortcut-based recorder status reports that Shot Planner sent the requested shortcut.
 
 ## Build an installer and draft a release
 
-GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.5`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.6`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
-To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.5 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.6 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
 
 ## Windows acceptance checks
 

@@ -11,15 +11,49 @@ impl Planner {
         let ready = self.replay_ready();
         let playing =
             self.status.running || snap.as_ref().is_some_and(|snap| snap.speed.value != 0);
-        card(PANEL, 9).show(ui, |ui| {
+        let transport_enabled = ready && !self.status.waiting;
+        card(PANEL, 8).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Frame {frame}")).monospace().strong());
-                ui.separator();
-                ui.monospace(time_code(frame));
-                if let Some(snap) = &snap {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let wide = ui.available_width() >= 900.0;
+            let short = !wide && ui.ctx().content_rect().height() < 550.0;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(transport_enabled, |ui| {
+                    self.media_controls(ui, snap.as_ref(), playing);
+                });
+                if wide {
                     ui.separator();
-                    ui.monospace(speed_label(snap.speed));
+                    ui.add_enabled_ui(transport_enabled, |ui| {
+                        self.transport_fields(ui, snap.as_ref())
+                    });
+                } else if short {
+                    self.capture_controls(ui, snap.as_ref(), playing, true);
+                }
+            });
+            if !wide {
+                ui.add_enabled_ui(transport_enabled, |ui| {
+                    self.transport_fields(ui, snap.as_ref())
+                });
+            }
+            if !short
+                && (self.settings.show_capture
+                    || snap
+                        .as_ref()
+                        .is_some_and(|snap| snap.camera_state.is_some()))
+            {
+                ui.horizontal_wrapped(|ui| {
+                    self.capture_controls(ui, snap.as_ref(), playing, false)
+                });
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(time_code(frame));
+                ui.label(
+                    RichText::new(format!("Frame {frame}"))
+                        .monospace()
+                        .color(MUTED),
+                );
+                if let Some(snap) = &snap {
                     if let Some(driver) = snap
                         .session
                         .drivers
@@ -43,151 +77,190 @@ impl Planner {
             if self.settings.show_ruler {
                 self.ruler(ui, snap.as_ref());
             }
-            ui.separator();
-            ui.add_enabled_ui(ready && !self.status.waiting, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("First frame").clicked() {
-                        self.seek(0);
-                    }
-                    if ui.button("−1").on_hover_text("Previous frame").clicked() {
-                        self.seek(frame.saturating_sub(1));
-                    }
-                    if ui.add_enabled(!playing, primary("Preview")).clicked() {
-                        self.run_sequence(false);
-                    }
-                    if ui
-                        .add_enabled(playing, egui::Button::new("Pause"))
-                        .clicked()
-                    {
-                        self.send(Intent::Stop);
-                    }
-                    if ui.button("+1").on_hover_text("Next frame").clicked() {
-                        self.seek(
-                            frame
-                                .saturating_add(1)
-                                .min(snap.as_ref().map_or(MAX_FRAME, |snap| snap.end)),
-                        );
-                    }
-                    ui.separator();
-                    let mut input = self.seek.unwrap_or(frame);
-                    let entry = ui.add(
-                        egui::DragValue::new(&mut input)
-                            .range(0..=MAX_FRAME)
-                            .prefix("Frame "),
-                    );
-                    if entry.changed() {
-                        self.seek = Some(input);
-                    }
-                    if ui.button("Go").clicked()
-                        || entry.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
-                    {
-                        self.seek(input);
-                    }
-                    ui.label("Speed");
-                    ui.menu_button(
-                        snap.as_ref()
-                            .map_or_else(|| "Paused".into(), |snap| speed_label(snap.speed)),
-                        |ui| {
-                            for (name, value, slow) in [
-                                ("Reverse 4×", -4, false),
-                                ("Reverse", -1, false),
-                                ("Reverse slow ½×", -2, true),
-                                ("Normal 1×", 1, false),
-                                ("Slow ½×", 2, true),
-                                ("Slow ¼×", 4, true),
-                                ("Fast 2×", 2, false),
-                                ("Fast 4×", 4, false),
-                                ("Fast 8×", 8, false),
-                            ] {
-                                if ui.button(name).clicked() {
-                                    self.transport(Command::Speed(Speed { value, slow }));
-                                    ui.close();
-                                }
-                            }
-                        },
-                    );
-                    if self.settings.show_search {
-                        ui.label("Navigate by");
-                        egui::ComboBox::from_id_salt("navigate by")
-                            .width(78.0)
-                            .selected_text(self.navigate.label())
-                            .show_ui(ui, |ui| {
-                                for target in [
-                                    Navigate::Lap,
-                                    Navigate::Session,
-                                    Navigate::Driver,
-                                    Navigate::Event,
-                                ] {
-                                    ui.selectable_value(&mut self.navigate, target, target.label());
-                                }
-                            });
-                        if let Some(snapshot) = &snap {
-                            for (label, forward) in [("Previous", false), ("Next", true)] {
-                                if ui.button(label).clicked() {
-                                    self.navigate_replay(snapshot, forward);
-                                }
-                            }
-                        }
-                    }
-                });
-            });
+        });
+    }
 
-            ui.separator();
-            let compact = ui.available_width() < 620.0;
-            let preview_note = || {
-                RichText::new("Preview skips recording actions.")
-                    .small()
-                    .color(MUTED)
+    fn media_controls(&mut self, ui: &mut egui::Ui, snap: Option<&Snapshot>, playing: bool) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let frame = self.frame();
+            let end = snap.map_or(MAX_FRAME, |snap| snap.end);
+            if media_button(ui, MediaIcon::Boundary(false), "First frame", false).clicked() {
+                self.seek(0);
+            }
+            if media_button(ui, MediaIcon::Step(false), "Previous frame", false).clicked() {
+                self.seek(frame.saturating_sub(1));
+            }
+            if media_button(ui, MediaIcon::Shuttle(false), "Reverse replay at 4×", false).clicked()
+            {
+                self.transport(Command::Speed(Speed {
+                    value: -4,
+                    slow: false,
+                }));
+            }
+            let (icon, label) = if playing {
+                (MediaIcon::Pause, "Pause playback")
+            } else {
+                (MediaIcon::Play, "Play sequence preview")
             };
-            ui.horizontal_wrapped(|ui| {
-                if let Some(state) = snap.as_ref().and_then(|snap| snap.camera_state) {
-                    let mut visible = state & 8 == 0;
-                    if ui
-                        .add_enabled(ready, egui::Checkbox::new(&mut visible, "Sim UI visible"))
-                        .changed()
-                    {
-                        self.transport(Command::UiHidden(!visible));
-                    }
+            if media_button(ui, icon, label, true).clicked() {
+                if playing {
+                    self.send(Intent::Stop);
+                } else {
+                    self.run_sequence(false);
                 }
-                if self.settings.show_capture {
-                    let recorder_configured =
-                        self.settings.recorder != iracing_shot_planner::domain::Recorder::None;
-                    if ui
-                        .add_enabled(
-                            ready
-                                && !self.status.waiting
-                                && !playing
-                                && self.status.recording.is_none()
-                                && recorder_configured,
-                            egui::Button::new(
-                                RichText::new("Run with Recording").strong().color(TEXT),
-                            )
-                            .fill(RECORD),
-                        )
-                        .on_disabled_hover_text(
-                            "Open a saved replay, select a recorder, and pause before starting.",
-                        )
-                        .clicked()
-                    {
-                        self.run_sequence(true);
-                    }
-                    ui.add_enabled_ui(self.status.recording.is_some(), |ui| {
-                        if ui.button("Stop Recording").clicked() {
-                            self.send(Intent::Stop);
-                        }
-                        if ui.button("Stop Capture Only").clicked() {
-                            self.send(Intent::StopCapture);
-                        }
-                    });
-                }
-                if !compact {
-                    ui.label(preview_note());
-                }
-            });
-            if compact {
-                ui.label(preview_note());
+            }
+            if media_button(
+                ui,
+                MediaIcon::Shuttle(true),
+                "Fast-forward replay at 4×",
+                false,
+            )
+            .clicked()
+            {
+                self.transport(Command::Speed(Speed {
+                    value: 4,
+                    slow: false,
+                }));
+            }
+            if media_button(ui, MediaIcon::Step(true), "Next frame", false).clicked() {
+                self.seek(frame.saturating_add(1).min(end));
+            }
+            if media_button(ui, MediaIcon::Boundary(true), "Last frame", false).clicked() {
+                self.seek(end);
             }
         });
+    }
+
+    fn transport_fields(&mut self, ui: &mut egui::Ui, snap: Option<&Snapshot>) {
+        ui.horizontal_wrapped(|ui| {
+            let mut input = self.seek.unwrap_or_else(|| self.frame());
+            let entry = ui.add(
+                egui::DragValue::new(&mut input)
+                    .range(0..=MAX_FRAME)
+                    .prefix("Frame "),
+            );
+            if entry.changed() {
+                self.seek = Some(input);
+            }
+            if ui.button("Go").clicked()
+                || entry.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
+            {
+                self.seek(input);
+            }
+            ui.label("Speed");
+            ui.menu_button(
+                snap.map_or_else(|| "Paused".into(), |snap| speed_label(snap.speed)),
+                |ui| {
+                    for (name, value, slow) in [
+                        ("Reverse 4×", -4, false),
+                        ("Reverse", -1, false),
+                        ("Reverse slow ½×", -2, true),
+                        ("Normal 1×", 1, false),
+                        ("Slow ½×", 2, true),
+                        ("Slow ¼×", 4, true),
+                        ("Fast 2×", 2, false),
+                        ("Fast 4×", 4, false),
+                        ("Fast 8×", 8, false),
+                    ] {
+                        if ui.button(name).clicked() {
+                            self.transport(Command::Speed(Speed { value, slow }));
+                            ui.close();
+                        }
+                    }
+                },
+            );
+            if self.settings.show_search {
+                ui.label("Navigate by");
+                egui::ComboBox::from_id_salt("navigate by")
+                    .width(78.0)
+                    .selected_text(self.navigate.label())
+                    .show_ui(ui, |ui| {
+                        for target in [
+                            Navigate::Lap,
+                            Navigate::Session,
+                            Navigate::Driver,
+                            Navigate::Event,
+                        ] {
+                            ui.selectable_value(&mut self.navigate, target, target.label());
+                        }
+                    });
+                if let Some(snapshot) = snap {
+                    for (label, forward) in [("Previous", false), ("Next", true)] {
+                        if ui.button(label).clicked() {
+                            self.navigate_replay(snapshot, forward);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn capture_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: Option<&Snapshot>,
+        playing: bool,
+        in_menu: bool,
+    ) {
+        if let Some(state) = snap.and_then(|snap| snap.camera_state) {
+            let mut visible = state & 8 == 0;
+            if ui
+                .add_enabled(
+                    self.replay_ready(),
+                    egui::Checkbox::new(&mut visible, "Sim UI visible"),
+                )
+                .changed()
+            {
+                self.transport(Command::UiHidden(!visible));
+            }
+        }
+        if self.settings.show_capture {
+            if in_menu {
+                ui.menu_button("Recording", |ui| {
+                    if self.recording_controls(ui, playing) {
+                        ui.close();
+                    }
+                });
+            } else {
+                self.recording_controls(ui, playing);
+            }
+        }
+    }
+
+    fn recording_controls(&mut self, ui: &mut egui::Ui, playing: bool) -> bool {
+        let recorder_configured =
+            self.settings.recorder != iracing_shot_planner::domain::Recorder::None;
+        if ui
+            .add_enabled(
+                self.replay_ready()
+                    && !self.status.waiting
+                    && !playing
+                    && self.status.recording.is_none()
+                    && recorder_configured,
+                egui::Button::new(RichText::new("Run with Recording").strong().color(TEXT))
+                    .fill(RECORD),
+            )
+            .on_disabled_hover_text(
+                "Open a saved replay, select a recorder, and pause before starting.",
+            )
+            .clicked()
+        {
+            self.run_sequence(true);
+            return true;
+        }
+        ui.add_enabled_ui(self.status.recording.is_some(), |ui| {
+            if ui.button("Stop Recording").clicked() {
+                self.send(Intent::Stop);
+                return true;
+            }
+            if ui.button("Stop Capture Only").clicked() {
+                self.send(Intent::StopCapture);
+                return true;
+            }
+            false
+        })
+        .inner
     }
 
     fn navigate_replay(&mut self, snap: &Snapshot, forward: bool) {
@@ -247,13 +320,13 @@ impl Planner {
             .max(self.project.nodes.last_key_value().map_or(0, |(&f, _)| f))
             .max(1);
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 58.0), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::click());
         let painter = ui.painter_at(rect);
         let track = rect.shrink2(egui::vec2(4.0, 4.0));
         let span = track.width();
         let x = |frame: Frame| track.left() + span * (frame.min(end) as f32 / end as f32);
         painter.rect_filled(track, 6.0, BACKGROUND);
-        let y = track.center().y + 6.0;
+        let y = track.center().y + 2.0;
         painter.hline(track.x_range(), y, egui::Stroke::new(1.0, LINE));
         let divisions = if span > 700.0 { 8 } else { 4 };
         for index in 0..=divisions {
@@ -1198,6 +1271,79 @@ fn saved_draft(frame: Frame, node: &Node) -> NodeDraft {
         car,
         target,
     }
+}
+
+#[derive(Clone, Copy)]
+enum MediaIcon {
+    Boundary(bool),
+    Step(bool),
+    Shuttle(bool),
+    Play,
+    Pause,
+}
+
+fn media_button(ui: &mut egui::Ui, icon: MediaIcon, label: &str, primary: bool) -> egui::Response {
+    let mut button = egui::Button::new(())
+        .min_size(egui::vec2(if primary { 48.0 } else { 34.0 }, 34.0))
+        .corner_radius(6);
+    if primary {
+        button = button.fill(ACCENT);
+    }
+    let response = ui.add(button);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let painter = ui.painter_at(response.rect);
+    let center = response.rect.center();
+    let tint = ui.style().interact(&response).fg_stroke.color;
+    let triangle = |dx: f32, half_width: f32, half_height: f32, forward: bool| {
+        let direction = if forward { 1.0 } else { -1.0 };
+        let position = center + egui::vec2(dx, 0.0);
+        let base = -half_width * direction;
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                position + egui::vec2(base, -half_height),
+                position + egui::vec2(-base, 0.0),
+                position + egui::vec2(base, half_height),
+            ],
+            tint,
+            egui::Stroke::NONE,
+        ));
+    };
+    let bar = |dx: f32, width: f32, height: f32| {
+        painter.rect_filled(
+            egui::Rect::from_center_size(center + egui::vec2(dx, 0.0), egui::vec2(width, height)),
+            0.7,
+            tint,
+        );
+    };
+    match icon {
+        MediaIcon::Boundary(forward) => {
+            let direction = if forward { 1.0 } else { -1.0 };
+            bar(8.0 * direction, 2.0, 12.0);
+            triangle(-5.0 * direction, 3.75, 5.0, forward);
+            triangle(2.0 * direction, 3.75, 5.0, forward);
+        }
+        MediaIcon::Step(forward) => {
+            let direction = if forward { 1.0 } else { -1.0 };
+            bar(6.0 * direction, 2.0, 12.0);
+            triangle(-1.5 * direction, 4.5, 5.25, forward);
+        }
+        MediaIcon::Shuttle(forward) => {
+            triangle(-4.5, 4.5, 6.0, forward);
+            triangle(4.5, 4.5, 6.0, forward);
+        }
+        MediaIcon::Play => triangle(0.75, 7.5, 8.5, true),
+        MediaIcon::Pause => {
+            bar(-3.5, 4.0, 15.0);
+            bar(3.5, 4.0, 15.0);
+        }
+    }
+    response.on_hover_text(match icon {
+        MediaIcon::Play => "Play sequence preview (Space). Recording actions are skipped.",
+        MediaIcon::Pause => "Pause playback (Space)",
+        _ => label,
+    })
 }
 
 fn speed_label(speed: Speed) -> String {

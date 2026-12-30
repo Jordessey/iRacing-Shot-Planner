@@ -564,17 +564,18 @@ impl eframe::App for Planner {
         egui::TopBottomPanel::bottom("status")
             .frame(panel_frame(PANEL, 6))
             .show(ctx, |ui| self.footer(ui));
+        if self.tab == Tab::Sequence {
+            egui::TopBottomPanel::bottom("replay transport")
+                .frame(panel_frame(BACKGROUND, 0).inner_margin(egui::Margin::symmetric(10, 5)))
+                .show(ctx, |ui| self.transport_bar(ui));
+        }
         egui::CentralPanel::default()
             .frame(panel_frame(BACKGROUND, 10))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("workspace", self.tab as u8))
                     .show(ui, |ui| match self.tab {
-                        Tab::Sequence => {
-                            self.transport_bar(ui);
-                            ui.add_space(4.0);
-                            self.sequence(ui);
-                        }
+                        Tab::Sequence => self.sequence(ui),
                         Tab::Groups => self.groups(ui),
                         Tab::Settings => self.settings_page(ui),
                     });
