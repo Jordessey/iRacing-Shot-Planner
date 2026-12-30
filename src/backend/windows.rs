@@ -253,13 +253,14 @@ impl Replay for WindowsReplay {
             return Err("An iRacing replay must be open".into());
         }
         let camera = if let Command::Cut { car, camera } = command {
-            if !snap
-                .session
-                .drivers
-                .iter()
-                .any(|driver| driver.raw_number == *car)
+            if let DriverFocus::Car(number) = car
+                && !snap
+                    .session
+                    .drivers
+                    .iter()
+                    .any(|driver| driver.raw_number == *number)
             {
-                return Err(format!("Car {car} is unavailable"));
+                return Err(format!("Car {number} is unavailable"));
             }
             snap.session
                 .cameras

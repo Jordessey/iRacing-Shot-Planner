@@ -1,5 +1,5 @@
 //! Atomic project and settings I/O, including the original director's save format.
-use crate::domain::{Event, Frame, Node, Project, Settings, Target};
+use crate::domain::{DriverFocus, Event, Frame, Node, Project, Settings, Target};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
@@ -136,7 +136,7 @@ pub fn import_legacy(path: &Path) -> Result<Project, StorageError> {
                     })?;
                 (
                     Event::Cut {
-                        car,
+                        car: DriverFocus::Car(car),
                         target: Target::Camera(camera),
                     },
                     node.enabled,

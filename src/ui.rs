@@ -5,7 +5,8 @@ use eframe::egui::{self, Color32, Key, RichText};
 use iracing_shot_planner::{
     backend::{Command, Search, Snapshot, Speed},
     domain::{
-        CameraOrder, Event, Frame, Group, Interval, MAX_FRAME, Node, Project, Settings, Target,
+        CameraOrder, DriverFocus, Event, Frame, Group, Interval, MAX_FRAME, Node, Project,
+        Settings, Target,
     },
     storage::{self, StorageError},
     worker::{Intent, Status, Worker},
@@ -38,6 +39,7 @@ enum Tab {
 enum Navigate {
     #[default]
     Lap,
+    Incident,
     Session,
     Driver,
     Event,
@@ -47,6 +49,7 @@ impl Navigate {
     fn label(self) -> &'static str {
         match self {
             Self::Lap => "Lap",
+            Self::Incident => "Incident",
             Self::Session => "Session",
             Self::Driver => "Driver",
             Self::Event => "Event",
@@ -95,7 +98,7 @@ struct NodeDraft {
     frame: Frame,
     enabled: bool,
     kind: NodeKind,
-    car: u16,
+    car: DriverFocus,
     target: Target,
 }
 
@@ -485,6 +488,19 @@ impl Planner {
             }
             if let Some(error) = self.error.as_ref().or(self.status.error.as_ref()) {
                 ui.colored_label(DANGER, error);
+            } else if self
+                .status
+                .screenshot_requested
+                .is_some_and(|sent| sent.elapsed() < Duration::from_secs(4))
+            {
+                ui.colored_label(
+                    MUTED,
+                    if self.status.demo {
+                        "Simulated screenshot request"
+                    } else {
+                        "Screenshot request sent to iRacing"
+                    },
+                );
             } else if let Some(notice) = &self.notice {
                 ui.colored_label(MUTED, notice);
             }
@@ -687,13 +703,18 @@ fn time_code(frame: Frame) -> String {
     )
 }
 
-fn driver_label(snap: &Snapshot, car: u16) -> String {
-    snap.session
-        .drivers
-        .iter()
-        .find(|d| d.raw_number == car)
-        .map_or_else(
-            || format!("Car {car}"),
-            |d| format!("#{}  {}", d.number, d.name),
-        )
+fn driver_label(snap: Option<&Snapshot>, focus: DriverFocus) -> String {
+    let DriverFocus::Car(car) = focus else {
+        return focus.label().into();
+    };
+    snap.and_then(|snap| {
+        snap.session
+            .drivers
+            .iter()
+            .find(|driver| driver.raw_number == car)
+    })
+    .map_or_else(
+        || format!("Car {car}"),
+        |d| format!("#{}  {}", d.number, d.name),
+    )
 }

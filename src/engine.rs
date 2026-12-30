@@ -1,7 +1,9 @@
 //! Deterministic replay-frame sequencing and seek acknowledgement.
 use crate::{
     backend::{Command, Speed},
-    domain::{CameraOrder, Event, Frame, Group, Interval, Project, REPLAY_FPS, Target},
+    domain::{
+        CameraOrder, DriverFocus, Event, Frame, Group, Interval, Project, REPLAY_FPS, Target,
+    },
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 use std::time::{Duration, Instant};
@@ -10,7 +12,7 @@ const SEEK_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Debug)]
 struct Cut {
-    car: u16,
+    car: DriverFocus,
     target: Target,
 }
 
@@ -30,7 +32,7 @@ struct Entry {
 #[derive(Debug)]
 struct Rotation {
     name: String,
-    car: u16,
+    car: DriverFocus,
     member: usize,
     next_frame: Frame,
 }

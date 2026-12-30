@@ -1,5 +1,5 @@
 //! Replay and capture interfaces. The demo drives the same commands as Windows.
-use crate::domain::{Frame, MAX_FRAME, REPLAY_FPS, Recorder, Settings, Shortcut};
+use crate::domain::{DriverFocus, Frame, MAX_FRAME, REPLAY_FPS, Recorder, Settings, Shortcut};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -74,6 +74,8 @@ pub enum Search {
     NextSession,
     PreviousLap,
     NextLap,
+    PreviousIncident,
+    NextIncident,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,9 +83,10 @@ pub enum Command {
     Speed(Speed),
     Seek(Frame),
     Search(Search),
-    Cut { car: u16, camera: String },
+    Cut { car: DriverFocus, camera: String },
     UiHidden(bool),
     NativeCapture(bool),
+    Screenshot,
 }
 
 pub trait Replay: Send {
@@ -121,6 +124,9 @@ pub struct Demo {
     fraction: f64,
     external_active: bool,
 }
+
+// Replay frame and affected driver index for the demo's two incidents.
+const DEMO_INCIDENTS: [(Frame, usize); 2] = [(1_080, 2), (2_760, 3)];
 
 impl Default for Demo {
     fn default() -> Self {
@@ -217,6 +223,18 @@ impl Replay for Demo {
                     Search::NextLap => (720, true),
                     Search::PreviousSession => (2160, false),
                     Search::NextSession => (2160, true),
+                    Search::PreviousIncident | Search::NextIncident => {
+                        let frame = self.snapshot.frame;
+                        let target = if *search == Search::NextIncident {
+                            DEMO_INCIDENTS.iter().find(|(at, _)| *at > frame)
+                        } else {
+                            DEMO_INCIDENTS.iter().rfind(|(at, _)| *at < frame)
+                        };
+                        if let Some(&(at, _)) = target {
+                            self.send(&Command::Seek(at))?;
+                        }
+                        return Ok(());
+                    }
                 };
                 let frame = self.snapshot.frame;
                 let section = if forward {
@@ -227,13 +245,26 @@ impl Replay for Demo {
                 self.send(&Command::Seek(section * stride))?;
             }
             Command::Cut { car, camera } => {
-                let driver = self
-                    .snapshot
-                    .session
-                    .drivers
-                    .iter()
-                    .find(|driver| driver.raw_number == *car)
-                    .ok_or_else(|| format!("Car {car} is unavailable"))?;
+                let driver = match car {
+                    DriverFocus::Car(number) => {
+                        self.snapshot
+                            .session
+                            .drivers
+                            .iter()
+                            .find(|driver| driver.raw_number == *number)
+                            .ok_or_else(|| format!("Car {number} is unavailable"))?
+                            .index
+                    }
+                    DriverFocus::Leader => 0,
+                    DriverFocus::MostExciting => 1,
+                    DriverFocus::Crashes => {
+                        DEMO_INCIDENTS
+                            .into_iter()
+                            .min_by_key(|(at, _)| at.abs_diff(self.snapshot.frame))
+                            .expect("demo has incidents")
+                            .1
+                    }
+                };
                 let camera = self
                     .snapshot
                     .session
@@ -241,13 +272,14 @@ impl Replay for Demo {
                     .iter()
                     .find(|view| &view.name == camera)
                     .ok_or_else(|| format!("Camera ‘{camera}’ is unavailable"))?;
-                self.snapshot.car = Some(driver.index);
+                self.snapshot.car = Some(driver);
                 self.snapshot.camera = Some(camera.number);
             }
             Command::UiHidden(hidden) => {
                 self.snapshot.camera_state = Some(if *hidden { 8 } else { 0 })
             }
             Command::NativeCapture(start) => self.snapshot.native_active = *start,
+            Command::Screenshot => {}
         }
         Ok(())
     }

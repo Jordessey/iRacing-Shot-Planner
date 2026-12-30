@@ -1,7 +1,7 @@
 //! Serializes simulator operations and keeps automation off the UI thread.
 use crate::{
     backend::{Command, Demo, Replay, Snapshot, Speed, checked_seek},
-    domain::{Event, Frame, ObsSettings, Project, Recorder, Settings, Target},
+    domain::{DriverFocus, Event, Frame, ObsSettings, Project, Recorder, Settings, Target},
     engine::{Effect, Engine},
     obs::ObsSession,
 };
@@ -24,7 +24,7 @@ pub enum Intent {
     Transport(Command),
     PreviewNode {
         frame: Frame,
-        cut: Option<(u16, String)>,
+        cut: Option<(DriverFocus, String)>,
     },
     Start {
         project: Project,
@@ -54,6 +54,7 @@ pub struct Status {
     pub rotation: Option<(String, usize)>,
     pub error: Option<String>,
     pub obs_test: Option<(u64, Result<(), String>)>,
+    pub screenshot_requested: Option<Instant>,
 }
 
 pub struct Worker {
@@ -130,7 +131,7 @@ enum Capture {
 
 struct Preview {
     frame: Frame,
-    cut: Option<(u16, String)>,
+    cut: Option<(DriverFocus, String)>,
     deadline: Instant,
 }
 
@@ -304,6 +305,15 @@ impl Controller {
             return Err("Open a saved replay to enable editing and transport".into());
         }
         match intent {
+            Intent::Transport(Command::Screenshot) => {
+                if !snapshot.native_available {
+                    return Err(
+                        "Enable video and screen capture in iRacing to take screenshots".into(),
+                    );
+                }
+                self.replay.send(&Command::Screenshot)?;
+                self.status.screenshot_requested = Some(now);
+            }
             Intent::Transport(command) => {
                 if matches!(command, Command::Cut { .. } | Command::UiHidden(_)) {
                     self.replay.send(&command)?;
@@ -354,13 +364,14 @@ impl Controller {
         }
         for node in project.nodes.values().filter(|node| node.enabled) {
             if let Event::Cut { car, target } = &node.event {
-                if !snap
-                    .session
-                    .drivers
-                    .iter()
-                    .any(|driver| driver.raw_number == *car)
+                if let DriverFocus::Car(number) = car
+                    && !snap
+                        .session
+                        .drivers
+                        .iter()
+                        .any(|driver| driver.raw_number == *number)
                 {
-                    return Err(format!("Car {car} is unavailable in this replay"));
+                    return Err(format!("Car {number} is unavailable in this replay"));
                 }
                 let cameras = match target {
                     Target::Camera(name) => std::slice::from_ref(name),
@@ -754,6 +765,12 @@ mod tests {
             worker.obs.as_ref().unwrap().recording_label(),
             Some("OBS recording")
         );
+        let screenshot_time = now + Duration::from_millis(101);
+        worker
+            .intent(Intent::Transport(Command::Screenshot), screenshot_time)
+            .unwrap();
+        assert_eq!(worker.status.screenshot_requested, Some(screenshot_time));
+        assert!(worker.run.is_some() && worker.has_capture());
         worker.poll(now + Duration::from_millis(400)).unwrap();
         assert!(!worker.has_capture());
         assert!(worker.run.is_some());

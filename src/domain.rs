@@ -22,10 +22,34 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverFocus {
+    MostExciting,
+    Crashes,
+    Leader,
+    // Preserve the existing numeric `car` value in project files.
+    #[serde(untagged)]
+    Car(u16),
+}
+
+impl DriverFocus {
+    pub const DYNAMIC: [Self; 3] = [Self::MostExciting, Self::Crashes, Self::Leader];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MostExciting => "Most Exciting",
+            Self::Crashes => "Crashes",
+            Self::Leader => "Leader",
+            Self::Car(_) => "Car number",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    Cut { car: u16, target: Target },
+    Cut { car: DriverFocus, target: Target },
     Skip,
     StartRecording,
     StopRecording,
@@ -161,7 +185,9 @@ impl Project {
                 return Err(format!("Frame {frame} exceeds the SDK frame range"));
             }
             if let Event::Cut { car, target } = &node.event {
-                if *car > i16::MAX as u16 || target.label().trim().is_empty() {
+                if matches!(car, DriverFocus::Car(number) if *number > i16::MAX as u16)
+                    || target.label().trim().is_empty()
+                {
                     return Err(format!("Invalid car or camera at frame {frame}"));
                 }
                 if let Target::Group(name) = target
@@ -198,14 +224,14 @@ impl Project {
             (
                 0,
                 Event::Cut {
-                    car: 12,
+                    car: DriverFocus::Car(12),
                     target: Target::Camera("Trackside".into()),
                 },
             ),
             (
                 360,
                 Event::Cut {
-                    car: 27,
+                    car: DriverFocus::Car(27),
                     target: Target::Group("Broadcast rotation".into()),
                 },
             ),
@@ -213,14 +239,14 @@ impl Project {
             (
                 2_460,
                 Event::Cut {
-                    car: 54,
+                    car: DriverFocus::Car(54),
                     target: Target::Camera("Helicopter".into()),
                 },
             ),
             (
                 3_120,
                 Event::Cut {
-                    car: 12,
+                    car: DriverFocus::Car(12),
                     target: Target::Camera("Chase".into()),
                 },
             ),

@@ -1,6 +1,9 @@
 //! iRacing SDK wire fields, cross-checked against pyirsdk's Header, VarHeader
 //! and broadcast enums. This module has no Win32 calls.
-use crate::backend::{Command, Search};
+use crate::{
+    backend::{Command, Search},
+    domain::DriverFocus,
+};
 use std::collections::HashMap;
 
 pub const MAP_SIZE: usize = 1164 * 1024;
@@ -155,7 +158,17 @@ impl Fields {
 
 pub fn broadcast(command: &Command, camera: u16, state: u16) -> (usize, isize) {
     let (kind, first, second, third) = match command {
-        Command::Cut { car, .. } => (1, *car, camera, 0),
+        Command::Cut { car, .. } => (
+            1,
+            match car {
+                DriverFocus::Car(number) => *number,
+                DriverFocus::MostExciting => -1_i16 as u16,
+                DriverFocus::Leader => -2_i16 as u16,
+                DriverFocus::Crashes => -3_i16 as u16,
+            },
+            camera,
+            0,
+        ),
         Command::UiHidden(hidden) => (2, if *hidden { state | 8 } else { state & !8 }, 0, 0),
         Command::Speed(speed) => (3, speed.value as u16, u16::from(speed.slow), 0),
         Command::Seek(frame) => (4, 0, *frame as u16, (*frame >> 16) as u16),
@@ -166,11 +179,14 @@ pub fn broadcast(command: &Command, camera: u16, state: u16) -> (usize, isize) {
                 Search::NextSession => 3,
                 Search::PreviousLap => 4,
                 Search::NextLap => 5,
+                Search::PreviousIncident => 8,
+                Search::NextIncident => 9,
             },
             0,
             0,
         ),
         Command::NativeCapture(start) => (13, if *start { 1 } else { 2 }, 0, 0),
+        Command::Screenshot => (13, 0, 0, 0),
     };
     (
         kind | (usize::from(first) << 16),
@@ -215,7 +231,7 @@ mod tests {
         assert_eq!(
             broadcast(
                 &Command::Cut {
-                    car: 1007,
+                    car: DriverFocus::Car(1007),
                     camera: "Chase".into()
                 },
                 42,
@@ -223,6 +239,30 @@ mod tests {
             ),
             (0x03ef_0001, 42)
         );
+    }
+
+    #[test]
+    fn sdk_broadcast_packs_dynamic_camera_focus_incident_search_and_screenshot() {
+        for (car, packed) in [
+            (DriverFocus::MostExciting, 0xffff_0001),
+            (DriverFocus::Crashes, 0xfffd_0001),
+            (DriverFocus::Leader, 0xfffe_0001),
+        ] {
+            let cut = Command::Cut {
+                car,
+                camera: "Trackside".into(),
+            };
+            assert_eq!(broadcast(&cut, 42, 0), (packed, 42));
+        }
+        assert_eq!(
+            broadcast(&Command::Search(Search::PreviousIncident), 0, 0),
+            (0x0008_0005, 0)
+        );
+        assert_eq!(
+            broadcast(&Command::Search(Search::NextIncident), 0, 0),
+            (0x0009_0005, 0)
+        );
+        assert_eq!(broadcast(&Command::Screenshot, 0, 0), (0x0000_000d, 0));
     }
 
     #[test]

@@ -61,7 +61,10 @@ impl Planner {
                         .find(|driver| Some(driver.index) == snap.car)
                     {
                         ui.separator();
-                        ui.label(driver_label(snap, driver.raw_number));
+                        ui.label(driver_label(
+                            Some(snap),
+                            DriverFocus::Car(driver.raw_number),
+                        ));
                     }
                     if let Some(camera) = snap
                         .session
@@ -129,6 +132,21 @@ impl Planner {
             if media_button(ui, MediaIcon::Boundary(true), "Last frame", false).clicked() {
                 self.seek(end);
             }
+            ui.add_enabled_ui(snap.is_some_and(|snap| snap.native_available), |ui| {
+                if media_button(
+                    ui,
+                    MediaIcon::Screenshot,
+                    "Take screenshot in iRacing",
+                    false,
+                )
+                .on_disabled_hover_text(
+                    "Open a saved replay and enable video and screen capture in iRacing.",
+                )
+                .clicked()
+                {
+                    self.transport(Command::Screenshot);
+                }
+            });
         });
     }
 
@@ -178,6 +196,7 @@ impl Planner {
                     .show_ui(ui, |ui| {
                         for target in [
                             Navigate::Lap,
+                            Navigate::Incident,
                             Navigate::Session,
                             Navigate::Driver,
                             Navigate::Event,
@@ -267,6 +286,10 @@ impl Planner {
         match (self.navigate, forward) {
             (Navigate::Lap, true) => self.transport(Command::Search(Search::NextLap)),
             (Navigate::Lap, false) => self.transport(Command::Search(Search::PreviousLap)),
+            (Navigate::Incident, true) => self.transport(Command::Search(Search::NextIncident)),
+            (Navigate::Incident, false) => {
+                self.transport(Command::Search(Search::PreviousIncident))
+            }
             (Navigate::Session, true) => self.transport(Command::Search(Search::NextSession)),
             (Navigate::Session, false) => self.transport(Command::Search(Search::PreviousSession)),
             (Navigate::Driver, _) => self.step_driver(snap, forward),
@@ -308,7 +331,7 @@ impl Planner {
         };
         if let Some(camera) = self.current_camera() {
             self.transport(Command::Cut {
-                car: drivers[index].raw_number,
+                car: DriverFocus::Car(drivers[index].raw_number),
                 camera,
             });
         }
@@ -536,10 +559,7 @@ impl Planner {
                         let kind = node_kind(&node.event);
                         let detail = match &node.event {
                             Event::Cut { car, target } => {
-                                let car = self.status.snapshot.as_ref().map_or_else(
-                                    || format!("Car {car}"),
-                                    |snap| driver_label(snap, *car),
-                                );
+                                let car = driver_label(self.status.snapshot.as_ref(), *car);
                                 format!("{car} · {}", target.label())
                             }
                             Event::Skip => self.project.skip_destination(frame).map_or_else(
@@ -616,17 +636,18 @@ impl Planner {
         });
     }
 
-    fn cut_issue(&self, car: u16, target: &Target) -> Option<&'static str> {
+    fn cut_issue(&self, car: DriverFocus, target: &Target) -> Option<&'static str> {
         let snap = self
             .status
             .snapshot
             .as_ref()
             .filter(|snap| snap.session.replay)?;
-        if !snap
-            .session
-            .drivers
-            .iter()
-            .any(|driver| driver.raw_number == car)
+        if let DriverFocus::Car(number) = car
+            && !snap
+                .session
+                .drivers
+                .iter()
+                .any(|driver| driver.raw_number == number)
         {
             return Some("Driver unavailable in this replay");
         }
@@ -658,7 +679,7 @@ impl Planner {
             frame: self.frame(),
             kind,
             enabled: true,
-            car: self.current_car().unwrap_or(0),
+            car: DriverFocus::Car(self.current_car().unwrap_or(0)),
             target: Target::Camera(self.current_camera().unwrap_or_default()),
         });
     }
@@ -807,23 +828,41 @@ impl Planner {
     }
 
     fn cut_picker(&self, ui: &mut egui::Ui, draft: &mut NodeDraft) {
-        ui.label("Driver / car");
-        if let Some(snap) = &self.status.snapshot {
-            egui::ComboBox::from_id_salt("cut car")
-                .width(ui.available_width().min(340.0))
-                .selected_text(driver_label(snap, draft.car))
-                .show_ui(ui, |ui| {
+        ui.label("Driver / focus");
+        let snap = self.status.snapshot.as_ref();
+        let fixed_number = match draft.car {
+            DriverFocus::Car(number) => number,
+            _ => self.current_car().unwrap_or(0),
+        };
+        egui::ComboBox::from_id_salt("cut car")
+            .width(ui.available_width().min(340.0))
+            .selected_text(driver_label(snap, draft.car))
+            .show_ui(ui, |ui| {
+                for focus in DriverFocus::DYNAMIC {
+                    ui.selectable_value(&mut draft.car, focus, focus.label());
+                }
+                ui.separator();
+                if let Some(snap) = snap {
                     for driver in sorted_drivers(snap, &self.settings) {
                         ui.selectable_value(
                             &mut draft.car,
-                            driver.raw_number,
+                            DriverFocus::Car(driver.raw_number),
                             format!("#{}  {}", driver.number, driver.name),
                         );
                     }
-                });
-        } else {
+                } else {
+                    ui.selectable_value(
+                        &mut draft.car,
+                        DriverFocus::Car(fixed_number),
+                        "Car number",
+                    );
+                }
+            });
+        if snap.is_none()
+            && let DriverFocus::Car(number) = &mut draft.car
+        {
             ui.add(
-                egui::DragValue::new(&mut draft.car)
+                egui::DragValue::new(number)
                     .range(0..=i16::MAX as u16)
                     .prefix("Car "),
             );
@@ -1261,7 +1300,7 @@ fn node_kind(event: &Event) -> NodeKind {
 fn saved_draft(frame: Frame, node: &Node) -> NodeDraft {
     let (car, target) = match &node.event {
         Event::Cut { car, target } => (*car, target.clone()),
-        _ => (0, Target::Camera(String::new())),
+        _ => (DriverFocus::Car(0), Target::Camera(String::new())),
     };
     NodeDraft {
         source: Some(frame),
@@ -1280,6 +1319,7 @@ enum MediaIcon {
     Shuttle(bool),
     Play,
     Pause,
+    Screenshot,
 }
 
 fn media_button(ui: &mut egui::Ui, icon: MediaIcon, label: &str, primary: bool) -> egui::Response {
@@ -1337,6 +1377,18 @@ fn media_button(ui: &mut egui::Ui, icon: MediaIcon, label: &str, primary: bool) 
         MediaIcon::Pause => {
             bar(-3.5, 4.0, 15.0);
             bar(3.5, 4.0, 15.0);
+        }
+        MediaIcon::Screenshot => {
+            let body =
+                egui::Rect::from_center_size(center + egui::vec2(0.0, 1.0), egui::vec2(16.0, 11.0));
+            let stroke = egui::Stroke::new(1.5, tint);
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Inside);
+            painter.circle_stroke(center + egui::vec2(0.0, 1.0), 2.5, stroke);
+            painter.rect_filled(
+                egui::Rect::from_center_size(center - egui::vec2(0.0, 5.0), egui::vec2(6.0, 3.0)),
+                1.0,
+                tint,
+            );
         }
     }
     response.on_hover_text(match icon {

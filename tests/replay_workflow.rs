@@ -1,8 +1,8 @@
 use iracing_shot_planner::{
-    backend::{Command, Speed},
+    backend::{Command, Search, Speed},
     domain::{
-        CameraOrder, Event, Group, Interval, Node, ObsSettings, Project, Recorder, Settings,
-        Shortcut, Target,
+        CameraOrder, DriverFocus, Event, Group, Interval, Node, ObsSettings, Project, Recorder,
+        Settings, Shortcut, Target,
     },
     engine::{Effect, Engine},
     storage,
@@ -17,7 +17,7 @@ fn cut(camera: &str) -> Node {
     Node {
         enabled: true,
         event: Event::Cut {
-            car: 12,
+            car: DriverFocus::Car(12),
             target: Target::Camera(camera.into()),
         },
     }
@@ -25,7 +25,7 @@ fn cut(camera: &str) -> Node {
 
 fn command(camera: &str) -> Effect {
     Effect::Replay(Command::Cut {
-        car: 12,
+        car: DriverFocus::Car(12),
         camera: camera.into(),
     })
 }
@@ -45,7 +45,7 @@ fn group_project(interval: Interval) -> Project {
         Node {
             enabled: true,
             event: Event::Cut {
-                car: 12,
+                car: DriverFocus::Car(12),
                 target: Target::Group("rotation".into()),
             },
         },
@@ -300,7 +300,7 @@ fn imports_legacy_numbers_and_custom_camera_names() {
     assert_eq!(
         project.nodes[&510].event,
         Event::Cut {
-            car: 2007,
+            car: DriverFocus::Car(2007),
             target: Target::Camera("Custom TV".into())
         }
     );
@@ -325,7 +325,7 @@ fn worker_previews_skips_cuts_records_and_restores_simulator_ui() {
     worker
         .send(Intent::PreviewNode {
             frame: 20,
-            cut: Some((27, "Chase".into())),
+            cut: Some((DriverFocus::Car(27), "Chase".into())),
         })
         .unwrap();
     wait(&worker, |status| {
@@ -382,6 +382,66 @@ fn worker_previews_skips_cuts_records_and_restores_simulator_ui() {
     let snap = after.snapshot.unwrap();
     assert_eq!((snap.car, snap.camera), (Some(0), Some(3)));
     assert!(after.error.is_none());
+}
+
+#[test]
+fn incident_navigation_and_dynamic_cut_preview_work_in_demo() {
+    let worker = Worker::spawn(true).unwrap();
+    wait(&worker, |status| status.snapshot.is_some());
+    for (search, frame) in [
+        (Search::NextIncident, 1_080),
+        (Search::NextIncident, 2_760),
+        (Search::PreviousIncident, 1_080),
+    ] {
+        worker
+            .send(Intent::Transport(Command::Search(search)))
+            .unwrap();
+        wait(&worker, |status| {
+            status
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| snap.frame == frame)
+        });
+    }
+    worker
+        .send(Intent::PreviewNode {
+            frame: 2_760,
+            cut: Some((DriverFocus::Crashes, "Chase".into())),
+        })
+        .unwrap();
+    wait(&worker, |status| {
+        !status.waiting
+            && status.snapshot.as_ref().is_some_and(|snap| {
+                snap.frame == 2_760 && snap.car == Some(3) && snap.camera == Some(2)
+            })
+    });
+}
+
+#[test]
+fn dynamic_focus_round_trips_and_survives_group_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dynamic.shotplan.json");
+    let now = Instant::now();
+    for focus in DriverFocus::DYNAMIC {
+        let mut project = group_project(Interval::DEFAULT_FIXED);
+        project.nodes.get_mut(&0).unwrap().event = Event::Cut {
+            car: focus,
+            target: Target::Group("rotation".into()),
+        };
+        storage::save_project(&path, &project).unwrap();
+        let loaded = storage::load_project(&path).unwrap();
+        assert_eq!(loaded, project);
+        let mut engine = Engine::new(loaded, 0, 0).unwrap();
+        for (frame, camera) in [(0, "Trackside"), (300, "Chase")] {
+            assert_eq!(
+                engine.tick(frame, Speed::PLAY, now).unwrap(),
+                [Effect::Replay(Command::Cut {
+                    car: focus,
+                    camera: camera.into()
+                }),]
+            );
+        }
+    }
 }
 
 #[test]
