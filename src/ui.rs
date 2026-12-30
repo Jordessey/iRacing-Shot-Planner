@@ -427,8 +427,7 @@ impl Planner {
             ] {
                 let available =
                     tab != Tab::Settings || !self.status.running && self.status.recording.is_none();
-                let button = egui::Button::selectable(self.tab == tab, label);
-                if ui.themed_widget(available, button).clicked() {
+                if tab_button(ui, label, self.tab == tab, available).clicked() {
                     self.change_tab(tab);
                 }
             }
@@ -575,14 +574,18 @@ impl eframe::App for Planner {
         }
         egui::CentralPanel::default()
             .frame(panel_frame(BACKGROUND, WORKSPACE_MARGIN))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(("workspace", self.tab as u8))
-                    .show(ui, |ui| match self.tab {
-                        Tab::Sequence => self.sequence(ui),
-                        Tab::Groups => self.groups(ui),
-                        Tab::Settings => self.settings_page(ui),
-                    });
+            .show(ctx, |ui| match self.tab {
+                Tab::Sequence => self.sequence(ui),
+                Tab::Groups => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("camera groups workspace")
+                        .show(ui, |ui| self.groups(ui));
+                }
+                Tab::Settings => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings workspace")
+                        .show(ui, |ui| self.settings_page(ui));
+                }
             });
 
         self.file_dialog(ctx);

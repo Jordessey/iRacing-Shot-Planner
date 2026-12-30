@@ -19,7 +19,6 @@ pub(super) const SMALL: f32 = 12.0;
 const HEADING: f32 = 17.0;
 pub(super) const GAP: f32 = 8.0;
 pub(super) const COMPACT_GAP: f32 = 4.0;
-pub(super) const EMPTY_PADDING: f32 = 16.0;
 pub(super) const CONTROL_HEIGHT: f32 = 28.0;
 pub(super) const RADIUS: u8 = 4;
 const PANEL_PADDING: i8 = 12;
@@ -199,6 +198,39 @@ pub(super) fn primary(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response 
         enabled,
         accent_button(text, ACCENT, enabled && ui.is_enabled()),
     )
+}
+
+pub(super) fn tab_button(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+) -> egui::Response {
+    let text_width = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(label.to_owned(), FontId::proportional(BODY), TEXT)
+            .size()
+            .x
+    });
+    let response = ui.themed_widget(
+        enabled,
+        egui::Button::new(label)
+            .frame(false)
+            .min_size(egui::vec2(text_width + GAP * 2.0, CONTROL_HEIGHT)),
+    );
+    let rect = response.rect;
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, RADIUS, FOCUS_OUTLINE, egui::StrokeKind::Inside);
+    }
+    if selected {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 1.0,
+            Stroke::new(2.0, ACCENT),
+        );
+    }
+    response
 }
 
 pub(super) fn text_field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {

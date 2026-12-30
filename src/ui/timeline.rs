@@ -8,78 +8,84 @@ use std::ops::Bound::{Excluded, Unbounded};
 impl Planner {
     pub(super) fn transport_bar(&mut self, ui: &mut egui::Ui) {
         let snap = self.status.snapshot.clone();
-        let frame = self.frame();
-        let ready = self.replay_ready();
+        let transport_enabled = self.replay_ready() && !self.status.waiting;
         let playing =
             self.status.running || snap.as_ref().is_some_and(|snap| snap.speed.value != 0);
-        let transport_enabled = ready && !self.status.waiting;
+        let capture_visible = self.settings.show_capture
+            || snap
+                .as_ref()
+                .is_some_and(|snap| snap.camera_state.is_some());
         card(SURFACE).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = COMPACT_GAP;
-            let wide = ui.available_width() >= 900.0;
-            let short = !wide && ui.ctx().content_rect().height() < 550.0;
-            ui.horizontal(|ui| {
+            self.replay_readout(ui, snap.as_ref());
+            if self.settings.show_ruler {
+                self.ruler(ui, snap.as_ref());
+            }
+            ui.separator();
+
+            let width = ui.available_width();
+            let inline_navigation = width >= 900.0;
+            let compact = !inline_navigation && ui.ctx().content_rect().height() < 550.0;
+            let inline_capture = capture_visible && (width >= 1_440.0 || compact);
+            ui.horizontal_wrapped(|ui| {
                 ui.themed_section(transport_enabled, |ui| {
-                    self.media_controls(ui, snap.as_ref(), playing);
+                    self.media_controls(ui, snap.as_ref(), playing)
                 });
-                if wide {
+                if inline_navigation {
                     ui.separator();
                     ui.themed_section(transport_enabled, |ui| {
                         self.transport_fields(ui, snap.as_ref())
                     });
-                } else if short {
-                    self.capture_controls(ui, snap.as_ref(), playing, true);
+                }
+                if inline_capture {
+                    ui.separator();
+                    self.capture_controls(ui, snap.as_ref(), playing, compact);
                 }
             });
-            if !wide {
+            if !inline_navigation {
                 ui.themed_section(transport_enabled, |ui| {
                     self.transport_fields(ui, snap.as_ref())
                 });
             }
-            if !short
-                && (self.settings.show_capture
-                    || snap
-                        .as_ref()
-                        .is_some_and(|snap| snap.camera_state.is_some()))
-            {
+            if capture_visible && !inline_capture {
                 ui.horizontal_wrapped(|ui| {
                     self.capture_controls(ui, snap.as_ref(), playing, false)
                 });
             }
+        });
+    }
+
+    fn replay_readout(&self, ui: &mut egui::Ui, snap: Option<&Snapshot>) {
+        let frame = self.frame();
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(format!("Frame {frame}"));
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(time_code(frame));
-                ui.label(
-                    RichText::new(format!("Frame {frame}"))
-                        .monospace()
-                        .color(MUTED),
-                );
-                if let Some(snap) = &snap {
-                    if let Some(driver) = snap
-                        .session
-                        .drivers
-                        .iter()
-                        .find(|driver| Some(driver.index) == snap.car)
-                    {
-                        ui.separator();
-                        ui.label(driver_label(
-                            Some(snap),
-                            DriverFocus::Car(driver.raw_number),
-                        ));
-                    }
-                    if let Some(camera) = snap
-                        .session
-                        .cameras
-                        .iter()
-                        .find(|view| Some(view.number) == snap.camera)
-                    {
-                        ui.separator();
-                        ui.colored_label(FOCUS, &camera.name);
-                    }
+            ui.monospace(time_code(frame));
+            if let Some(snap) = snap {
+                ui.separator();
+                ui.label(speed_label(snap.speed));
+                if let Some(driver) = snap
+                    .session
+                    .drivers
+                    .iter()
+                    .find(|driver| Some(driver.index) == snap.car)
+                {
+                    ui.separator();
+                    ui.label(driver_label(
+                        Some(snap),
+                        DriverFocus::Car(driver.raw_number),
+                    ));
                 }
-            });
-            if self.settings.show_ruler {
-                self.ruler(ui, snap.as_ref());
+                if let Some(camera) = snap
+                    .session
+                    .cameras
+                    .iter()
+                    .find(|view| Some(view.number) == snap.camera)
+                {
+                    ui.separator();
+                    ui.colored_label(FOCUS, &camera.name);
+                }
             }
         });
     }
@@ -465,10 +471,56 @@ impl Planner {
     }
 
     pub(super) fn sequence(&mut self, ui: &mut egui::Ui) {
+        const INSPECTOR_WIDTH: f32 = 320.0;
+        let mut reveal_inspector = self.sequence_actions(ui);
+        ui.add_space(COMPACT_GAP);
+        let size = ui.available_size();
+        let column_layout = egui::Layout::top_down(egui::Align::Min);
+        if size.x >= 976.0 && size.y >= 100.0 {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(size.x - INSPECTOR_WIDTH - GAP, size.y),
+                    column_layout,
+                    |ui| self.events(ui),
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(INSPECTOR_WIDTH, size.y),
+                    column_layout,
+                    |ui| self.inspector_panel(ui, true),
+                );
+            });
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("stacked sequence")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let min_list_height = if self.project.nodes.is_empty() {
+                        90.0
+                    } else {
+                        224.0
+                    };
+                    let list_height = (size.y * 0.62).max(min_list_height);
+                    reveal_inspector |= ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), list_height),
+                            column_layout,
+                            |ui| self.events(ui),
+                        )
+                        .inner;
+                    let inspector = self.inspector_panel(ui, false);
+                    if reveal_inspector {
+                        inspector.scroll_to_me(Some(egui::Align::Min));
+                    }
+                });
+        }
+    }
+
+    fn sequence_actions(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut added = false;
         ui.horizontal_wrapped(|ui| {
             let edit = !self.status.running;
             ui.themed_section(edit, |ui| {
-                let button = accent_button("+ Add Action", ACCENT, ui.is_enabled());
+                let button = accent_button("+ Add action", ACCENT, ui.is_enabled());
                 egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
                     for kind in [
                         NodeKind::Cut,
@@ -478,164 +530,156 @@ impl Planner {
                     ] {
                         if ui.button(kind.label()).clicked() {
                             self.new_node(kind);
+                            added = true;
                             ui.close();
                         }
                     }
                 });
             });
+            let count = self.project.nodes.len();
+            let events = if count == 1 { "event" } else { "events" };
             ui.label(
-                RichText::new(format!("{} events", self.project.nodes.len()))
+                RichText::new(format!("{count} {events}"))
                     .small()
                     .color(MUTED),
             );
-            if ui
-                .themed_widget(
-                    edit && !self.project.nodes.is_empty(),
-                    egui::Button::new("Clear Timeline…"),
-                )
-                .clicked()
-            {
-                self.confirmation = Some("clear");
-            }
-        });
-        ui.add_space(GAP);
-        if ui.available_width() >= 950.0 {
-            let width = ui.available_width();
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width - 335.0, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| self.events(ui),
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(325.0, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| self.node_inspector(ui),
-                );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .themed_widget(edit && count != 0, egui::Button::new("Clear timeline…"))
+                    .clicked()
+                {
+                    self.confirmation = Some("clear");
+                }
             });
-        } else {
-            self.events(ui);
-            ui.add_space(GAP);
-            self.node_inspector(ui);
-        }
+        });
+        added
     }
 
-    fn events(&mut self, ui: &mut egui::Ui) {
-        card(SURFACE).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if self.project.nodes.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(EMPTY_PADDING);
-                    ui.heading("No events yet");
-                    ui.colored_label(
-                        MUTED,
-                        "Use Add Action to place a camera cut, replay jump, or recording action.",
-                    );
-                    ui.add_space(EMPTY_PADDING);
-                });
-                return;
-            }
-            let rows: Vec<_> = self.project.nodes.keys().copied().collect();
-            let selected = self.node.as_ref().and_then(|node| node.source);
-            let mut click = None;
-            paint_row(
-                ui,
-                ["Frame", "Timecode", "Action", "Description"],
-                CONTROL,
-                TEXT,
-                &[],
-            );
-            let row_height = CONTROL_HEIGHT;
-            let height =
-                (rows.len() as f32 * (row_height + ui.spacing().item_spacing.y)).min(300.0);
-            egui::ScrollArea::vertical()
-                .id_salt("events")
-                .max_height(height)
-                .min_scrolled_height(height)
-                .show_rows(ui, row_height, rows.len(), |ui, range| {
-                    for index in range {
-                        let frame = rows[index];
-                        let node = &self.project.nodes[&frame];
-                        let kind = node_kind(&node.event);
-                        let detail = match &node.event {
-                            Event::Cut { car, target } => {
-                                let car = driver_label(self.status.snapshot.as_ref(), *car);
-                                format!("{car} · {}", target.label())
+    fn events(&mut self, ui: &mut egui::Ui) -> bool {
+        card(SURFACE)
+            .show(ui, |ui| {
+                let size = ui.available_size();
+                ui.set_min_size(size);
+                if self.project.nodes.is_empty() {
+                    let content_height =
+                        ui.text_style_height(&egui::TextStyle::Heading) + CONTROL_HEIGHT + GAP;
+                    ui.add_space(((size.y - content_height) / 2.0).max(0.0));
+                    return ui
+                        .vertical_centered(|ui| {
+                            ui.heading("No events yet");
+                            if primary(ui, "Add camera cut", !self.status.running).clicked() {
+                                self.new_node(NodeKind::Cut);
+                                return true;
                             }
-                            Event::Skip => self.project.skip_destination(frame).map_or_else(
-                                || "No later enabled action".into(),
-                                |to| format!("To frame {to} · {}", time_code(to)),
-                            ),
-                            Event::StartRecording => "Begin capture".into(),
-                            Event::StopRecording => "End capture".into(),
-                        };
-                        let selected = selected == Some(frame);
-                        let active = self.status.active_node == Some(frame);
-                        let invalid = match &node.event {
-                            Event::Cut { car, target } => self.cut_issue(*car, target).is_some(),
-                            Event::Skip => self.project.skip_destination(frame).is_none(),
-                            _ => false,
-                        };
-                        let mut flags = Vec::with_capacity(3);
-                        if active {
-                            flags.push(("Active", OK));
-                        }
-                        if !node.enabled {
-                            flags.push(("Disabled", MUTED));
-                        }
-                        if invalid {
-                            flags.push(("Check", WARN));
-                        }
-                        let action = if kind == NodeKind::Jump {
-                            "Jump"
-                        } else {
-                            kind.label()
-                        };
-                        let columns: [&str; 4] =
-                            [&frame.to_string(), &time_code(frame), action, &detail];
-                        let response = paint_row(
-                            ui,
-                            columns,
-                            if selected { ACCENT } else { SURFACE },
-                            if selected {
-                                ON_ACCENT
-                            } else if node.enabled {
-                                TEXT
-                            } else {
-                                MUTED
-                            },
-                            &flags,
-                        );
-                        let summary = format!(
-                            "Frame {frame} · {} · {detail} {}",
-                            kind.label(),
-                            flags
-                                .iter()
-                                .map(|(label, _)| *label)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::SelectableLabel,
-                                true,
-                                selected,
-                                &summary,
-                            )
-                        });
-                        let response = response.on_hover_text(summary);
-                        if response.clicked() {
-                            click = Some((frame, response.double_clicked()));
-                        }
-                    }
-                });
-            if let Some((frame, preview)) = click {
-                self.select_node(frame);
-                if preview && self.replay_ready() && !self.status.running {
-                    self.preview_node(frame);
+                            false
+                        })
+                        .inner;
                 }
-            }
-        });
+                let rows: Vec<_> = self.project.nodes.keys().copied().collect();
+                let selected = self.node.as_ref().and_then(|node| node.source);
+                let mut click = None;
+                paint_row(
+                    ui,
+                    ["Frame", "Timecode", "Action", "Description"],
+                    CONTROL,
+                    TEXT,
+                    &[],
+                );
+                let row_height = CONTROL_HEIGHT;
+                let height = ui.available_height().max(row_height);
+                egui::ScrollArea::vertical()
+                    .id_salt("events")
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_height, rows.len(), |ui, range| {
+                        for index in range {
+                            let frame = rows[index];
+                            let node = &self.project.nodes[&frame];
+                            let kind = node_kind(&node.event);
+                            let detail = match &node.event {
+                                Event::Cut { car, target } => {
+                                    let car = driver_label(self.status.snapshot.as_ref(), *car);
+                                    format!("{car} · {}", target.label())
+                                }
+                                Event::Skip => self.project.skip_destination(frame).map_or_else(
+                                    || "No later enabled action".into(),
+                                    |to| format!("To frame {to} · {}", time_code(to)),
+                                ),
+                                Event::StartRecording => "Begin capture".into(),
+                                Event::StopRecording => "End capture".into(),
+                            };
+                            let selected = selected == Some(frame);
+                            let active = self.status.active_node == Some(frame);
+                            let invalid = match &node.event {
+                                Event::Cut { car, target } => {
+                                    self.cut_issue(*car, target).is_some()
+                                }
+                                Event::Skip => self.project.skip_destination(frame).is_none(),
+                                _ => false,
+                            };
+                            let mut flags = Vec::with_capacity(3);
+                            if active {
+                                flags.push(("Active", OK));
+                            }
+                            if !node.enabled {
+                                flags.push(("Disabled", MUTED));
+                            }
+                            if invalid {
+                                flags.push(("Check", WARN));
+                            }
+                            let action = if kind == NodeKind::Jump {
+                                "Jump"
+                            } else {
+                                kind.label()
+                            };
+                            let columns: [&str; 4] =
+                                [&frame.to_string(), &time_code(frame), action, &detail];
+                            let response = paint_row(
+                                ui,
+                                columns,
+                                if selected { ACCENT } else { SURFACE },
+                                if selected {
+                                    ON_ACCENT
+                                } else if node.enabled {
+                                    TEXT
+                                } else {
+                                    MUTED
+                                },
+                                &flags,
+                            );
+                            let summary = format!(
+                                "Frame {frame} · {} · {detail} {}",
+                                kind.label(),
+                                flags
+                                    .iter()
+                                    .map(|(label, _)| *label)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    true,
+                                    selected,
+                                    &summary,
+                                )
+                            });
+                            let response = response.on_hover_text(summary);
+                            if response.clicked() {
+                                click = Some((frame, response.double_clicked()));
+                            }
+                        }
+                    });
+                if let Some((frame, preview)) = click {
+                    self.select_node(frame);
+                    if preview && self.replay_ready() && !self.status.running {
+                        self.preview_node(frame);
+                    }
+                }
+                false
+            })
+            .inner
     }
 
     fn cut_issue(&self, car: DriverFocus, target: &Target) -> Option<&'static str> {
@@ -727,103 +771,116 @@ impl Planner {
         self.send(Intent::PreviewNode { frame, cut });
     }
 
-    fn node_inspector(&mut self, ui: &mut egui::Ui) {
-        card(SURFACE).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let Some(mut draft) = self.node.take() else {
-                ui.heading("Event inspector");
-                ui.colored_label(
-                    MUTED,
-                    "Select a timeline event to edit its frame, car, or camera.",
-                );
-                return;
-            };
-            let mut keep = true;
-            ui.heading(draft.kind.label());
-            ui.themed_section(!self.status.running, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut draft.frame)
-                            .range(0..=MAX_FRAME)
-                            .prefix("Frame "),
-                    );
-                    if ui.button("Use playhead").clicked() {
-                        draft.frame = self.frame();
-                    }
-                });
-                ui.checkbox(&mut draft.enabled, "Enabled");
-                if draft.kind == NodeKind::Jump {
-                    let label = self.project.skip_destination(draft.frame).map_or_else(
-                        || {
-                            "Add a later enabled camera or recording action to activate this jump."
-                                .into()
-                        },
-                        |end| format!("Destination: frame {end}"),
-                    );
-                    ui.colored_label(MUTED, label);
-                } else if draft.kind == NodeKind::Cut {
-                    self.cut_picker(ui, &mut draft);
+    fn inspector_panel(&mut self, ui: &mut egui::Ui, fill: bool) -> egui::Response {
+        card(SURFACE)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if fill {
+                    ui.set_min_height(ui.available_height());
+                    egui::ScrollArea::vertical()
+                        .id_salt("event inspector")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.node_inspector(ui));
                 } else {
-                    ui.colored_label(MUTED, "This action runs in Run with recording mode.");
+                    self.node_inspector(ui);
                 }
-                if draft.kind == NodeKind::Cut
-                    && let Some(issue) = self.cut_issue(draft.car, &draft.target)
-                {
-                    ui.colored_label(WARN, issue);
+            })
+            .response
+    }
+
+    fn node_inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.node.take() else {
+            ui.heading("Event inspector");
+            ui.colored_label(
+                MUTED,
+                "Select a timeline event to edit its frame, car, or camera.",
+            );
+            return;
+        };
+        let mut keep = true;
+        ui.heading(draft.kind.label());
+        ui.themed_section(!self.status.running, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut draft.frame)
+                        .range(0..=MAX_FRAME)
+                        .prefix("Frame "),
+                );
+                if ui.button("Use playhead").clicked() {
+                    draft.frame = self.frame();
                 }
-                let duplicate = draft.source != Some(draft.frame)
-                    && self.project.nodes.contains_key(&draft.frame);
-                if duplicate {
-                    ui.colored_label(ERROR, "Frame already used. Choose another frame.");
-                }
-                let changed = draft
-                    .source
-                    .and_then(|frame| {
-                        self.project
-                            .nodes
-                            .get(&frame)
-                            .map(|node| saved_draft(frame, node))
-                    })
-                    .as_ref()
-                    != Some(&draft);
-                if changed && draft.source.is_some() {
-                    ui.colored_label(WARN, "Unapplied event changes");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    let label = if draft.source.is_some() {
-                        "Apply changes"
-                    } else {
-                        "Add event"
-                    };
-                    if primary(ui, label, !duplicate && changed).clicked() && self.save_node(&draft)
-                    {
-                        draft.source = Some(draft.frame);
-                    }
-                    if let Some(frame) = draft.source {
-                        if changed
-                            && ui.button("Revert").clicked()
-                            && let Some(node) = self.project.nodes.get(&frame)
-                        {
-                            draft = saved_draft(frame, node);
-                        }
-                        if ui
-                            .themed_widget(self.replay_ready(), egui::Button::new("Go to event"))
-                            .clicked()
-                        {
-                            self.preview_node(frame);
-                        }
-                        if ui.button(RichText::new("Delete").color(ERROR)).clicked() {
-                            self.project.nodes.remove(&frame);
-                            self.mark_dirty();
-                            keep = false;
-                        }
-                    }
-                });
             });
-            if keep {
-                self.node = Some(draft);
+            ui.checkbox(&mut draft.enabled, "Enabled");
+            if draft.kind == NodeKind::Jump {
+                let label = self.project.skip_destination(draft.frame).map_or_else(
+                    || {
+                        "Add a later enabled camera or recording action to activate this jump."
+                            .into()
+                    },
+                    |end| format!("Destination: frame {end}"),
+                );
+                ui.colored_label(MUTED, label);
+            } else if draft.kind == NodeKind::Cut {
+                self.cut_picker(ui, &mut draft);
+            } else {
+                ui.colored_label(MUTED, "This action runs in Run with recording mode.");
             }
+            if draft.kind == NodeKind::Cut
+                && let Some(issue) = self.cut_issue(draft.car, &draft.target)
+            {
+                ui.colored_label(WARN, issue);
+            }
+            let duplicate =
+                draft.source != Some(draft.frame) && self.project.nodes.contains_key(&draft.frame);
+            if duplicate {
+                ui.colored_label(ERROR, "Frame already used. Choose another frame.");
+            }
+            let changed = draft
+                .source
+                .and_then(|frame| {
+                    self.project
+                        .nodes
+                        .get(&frame)
+                        .map(|node| saved_draft(frame, node))
+                })
+                .as_ref()
+                != Some(&draft);
+            if changed && draft.source.is_some() {
+                ui.colored_label(WARN, "Unapplied event changes");
+            }
+            ui.horizontal_wrapped(|ui| {
+                let label = if draft.source.is_some() {
+                    "Apply changes"
+                } else {
+                    "Add event"
+                };
+                if primary(ui, label, !duplicate && changed).clicked() && self.save_node(&draft) {
+                    draft.source = Some(draft.frame);
+                }
+                if let Some(frame) = draft.source {
+                    if changed
+                        && ui.button("Revert").clicked()
+                        && let Some(node) = self.project.nodes.get(&frame)
+                    {
+                        draft = saved_draft(frame, node);
+                    }
+                    if ui
+                        .themed_widget(self.replay_ready(), egui::Button::new("Go to event"))
+                        .clicked()
+                    {
+                        self.preview_node(frame);
+                    }
+                    if ui.button(RichText::new("Delete").color(ERROR)).clicked() {
+                        self.project.nodes.remove(&frame);
+                        self.mark_dirty();
+                        keep = false;
+                    }
+                }
+            });
         });
+        if keep {
+            self.node = Some(draft);
+        }
     }
 
     fn cut_picker(&self, ui: &mut egui::Ui, draft: &mut NodeDraft) {

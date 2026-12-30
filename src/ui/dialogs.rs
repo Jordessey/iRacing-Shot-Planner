@@ -261,6 +261,20 @@ impl Planner {
     }
 
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width().min(720.0);
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(width);
+                    self.settings_form(ui);
+                },
+            );
+        });
+    }
+
+    fn settings_form(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let Some(mut draft) = self.settings_edit.take() else {
             return;
@@ -309,47 +323,8 @@ impl Planner {
             );
         }
         ui.themed_section(available, |ui| {
-            let width = ui.available_width();
-            if width >= 760.0 {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(230.0, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| self.recorder_selector(ui, &mut draft),
-                    );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width - 238.0, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| self.recorder_panel(ui, &mut draft),
-                    );
-                });
-            } else {
-                self.recorder_selector(ui, &mut draft);
-                self.recorder_panel(ui, &mut draft);
-            }
-            card(SURFACE).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.heading("Workspace");
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut draft.always_on_top, "Keep on top");
-                    ui.checkbox(&mut draft.show_inactive, "Show inactive drivers");
-                    ui.checkbox(&mut draft.sort_by_position, "Sort drivers by race position");
-                    ui.checkbox(&mut draft.show_ruler, "Show ruler");
-                    ui.checkbox(&mut draft.show_capture, "Show recording controls");
-                    ui.checkbox(&mut draft.show_search, "Show replay navigation");
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(
-                        &mut draft.hide_ui_recording,
-                        "Hide simulator UI during recording",
-                    );
-                    ui.checkbox(
-                        &mut draft.hide_ui_playback,
-                        "Hide simulator UI during preview",
-                    );
-                });
-            });
+            self.recorder_settings(ui, &mut draft);
+            Self::workspace_settings(ui, &mut draft);
             if let Some(error) = &self.error {
                 ui.colored_label(ERROR, error);
             }
@@ -374,6 +349,9 @@ impl Planner {
                         close = true;
                     }
                 }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
                 if ui.button("Restore defaults").clicked() {
                     let size = draft.window_size;
                     draft = Settings {
@@ -385,9 +363,6 @@ impl Planner {
                     self.reveal_obs_password = false;
                     self.shortcut_capture = None;
                     self.shortcut_entry = None;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
                 }
             });
         });
@@ -403,19 +378,42 @@ impl Planner {
         }
     }
 
-    fn recorder_selector(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
+    fn workspace_settings(ui: &mut egui::Ui, draft: &mut Settings) {
         card(SURFACE).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Recording Integration");
+            ui.heading("Workspace");
+            ui.separator();
+            ui.label(RichText::new("Window").strong());
+            ui.checkbox(&mut draft.always_on_top, "Keep on top");
+            ui.add_space(COMPACT_GAP);
+            ui.label(RichText::new("Drivers").strong());
+            ui.checkbox(&mut draft.show_inactive, "Show inactive drivers");
+            ui.checkbox(&mut draft.sort_by_position, "Sort drivers by race position");
+            ui.add_space(COMPACT_GAP);
+            ui.label(RichText::new("Timeline").strong());
+            ui.checkbox(&mut draft.show_ruler, "Show ruler");
+            ui.checkbox(&mut draft.show_capture, "Show recording controls");
+            ui.checkbox(&mut draft.show_search, "Show replay navigation");
+            ui.add_space(COMPACT_GAP);
+            ui.label(RichText::new("Simulator UI").strong());
+            ui.checkbox(
+                &mut draft.hide_ui_recording,
+                "Hide simulator UI during recording",
+            );
+            ui.checkbox(
+                &mut draft.hide_ui_playback,
+                "Hide simulator UI during preview",
+            );
+        });
+    }
+
+    fn recorder_settings(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
+        card(SURFACE).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Recording integration");
             ui.separator();
             for mode in Recorder::ALL {
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 26.0],
-                        egui::Button::selectable(draft.recorder == mode, mode.label()),
-                    )
-                    .clicked()
-                {
+                if ui.radio(draft.recorder == mode, mode.label()).clicked() {
                     draft.recorder = mode;
                     self.shortcut_capture = None;
                     self.shortcut_entry = None;
@@ -424,123 +422,196 @@ impl Planner {
                     self.obs_test_id = self.obs_test_id.wrapping_add(1);
                 }
             }
+            ui.separator();
+            self.recorder_options(ui, draft);
         });
     }
 
-    fn recorder_panel(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
-        card(SURFACE).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(draft.recorder.label());
-            ui.separator();
-                match draft.recorder {
-                    Recorder::Obs => ui.colored_label(MUTED, "In OBS, enable WebSocket Server Settings from the Tools menu."),
-                    Recorder::InSim => ui.colored_label(MUTED, "Enable video and screen capture in iRacing, then restart the simulator."),
-                    Recorder::ShadowPlay => ui.colored_label(MUTED, "Assign the same shortcut as your NVIDIA recording toggle, or set separate bindings if your recorder supports them."),
-                    Recorder::None => ui.colored_label(MUTED, "Choose a recording method to use Run with recording."),
+    fn recorder_options(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
+        let help = match draft.recorder {
+            Recorder::Obs => "In OBS, enable WebSocket Server Settings from the Tools menu.",
+            Recorder::InSim => {
+                "Enable video and screen capture in iRacing, then restart the simulator."
+            }
+            Recorder::ShadowPlay => {
+                "Assign the same shortcut as your NVIDIA recording toggle, or set separate bindings if your recorder supports them."
+            }
+            Recorder::None => "Choose a recording method to use Run with recording.",
+        };
+        ui.colored_label(MUTED, help);
+        if draft.recorder == Recorder::Obs {
+            let mut edited = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("OBS WebSocket port");
+                edited |= ui
+                    .add(egui::DragValue::new(&mut draft.obs.port).range(1..=65535))
+                    .changed();
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("OBS password");
+                edited |= ui
+                    .add(
+                        text_field(&mut draft.obs.password)
+                            .desired_width(180.0)
+                            .password(!self.reveal_obs_password)
+                            .hint_text("If required"),
+                    )
+                    .changed();
+                let label = if self.reveal_obs_password {
+                    "Hide"
+                } else {
+                    "Show"
                 };
-                if draft.recorder == Recorder::Obs {
-                    let mut edited = false;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("OBS WebSocket port");
-                        edited |= ui.add(egui::DragValue::new(&mut draft.obs.port).range(1..=65535)).changed();
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("OBS password");
-                        edited |= ui.add(text_field(&mut draft.obs.password)
-                            .desired_width(180.0).password(!self.reveal_obs_password).hint_text("If required")).changed();
-                        let label = if self.reveal_obs_password { "Hide" } else { "Show" };
-                        if ui.button(label).on_hover_text("Toggle OBS password visibility").clicked() {
-                            self.reveal_obs_password = !self.reveal_obs_password;
-                        }
-                    });
-                    ui.colored_label(MUTED, "Connects to OBS on this computer. The password is kept until Shot Planner closes.");
-                    if edited {
-                        self.obs_test_id = self.obs_test_id.wrapping_add(1);
-                        self.obs_test_pending = false;
-                    }
-                    if ui.themed_widget(!self.obs_test_pending, egui::Button::new("Test Connection")).clicked() {
-                        self.obs_test_id = self.obs_test_id.wrapping_add(1);
-                        self.send(Intent::TestObs { id: self.obs_test_id, settings: draft.obs.clone() });
-                        self.obs_test_pending = self.error.is_none();
-                    }
+                if ui
+                    .button(label)
+                    .on_hover_text("Toggle OBS password visibility")
+                    .clicked()
+                {
+                    self.reveal_obs_password = !self.reveal_obs_password;
+                }
+            });
+            ui.colored_label(
+                MUTED,
+                "Connects to OBS on this computer. The password is kept until Shot Planner closes.",
+            );
+            if edited {
+                self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                self.obs_test_pending = false;
+            }
+            if ui
+                .themed_widget(!self.obs_test_pending, egui::Button::new("Test Connection"))
+                .clicked()
+            {
+                self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                self.send(Intent::TestObs {
+                    id: self.obs_test_id,
+                    settings: draft.obs.clone(),
+                });
+                self.obs_test_pending = self.error.is_none();
+            }
 
-                    if let Some((id, result)) = &self.status.obs_test
-                        && *id == self.obs_test_id
-                    {
-                        self.obs_test_pending = false;
-                        match result {
-                            Ok(()) => badge(ui, "Connected to OBS WebSocket", OK),
-                            Err(error) => { ui.colored_label(ERROR, error); }
-                        }
+            if let Some((id, result)) = &self.status.obs_test
+                && *id == self.obs_test_id
+            {
+                self.obs_test_pending = false;
+                match result {
+                    Ok(()) => badge(ui, "Connected to OBS WebSocket", OK),
+                    Err(error) => {
+                        ui.colored_label(ERROR, error);
                     }
                 }
-                    if self.obs_test_pending { badge(ui, "Connecting to OBS", WARN); }
-                if draft.recorder == Recorder::InSim
-                    && ui.checkbox(&mut draft.native_hotkeys, "Use recording hotkeys instead of SDK commands").changed()
+            }
+        }
+        if self.obs_test_pending {
+            badge(ui, "Connecting to OBS", WARN);
+        }
+        if draft.recorder == Recorder::InSim
+            && ui
+                .checkbox(
+                    &mut draft.native_hotkeys,
+                    "Use recording hotkeys instead of SDK commands",
+                )
+                .changed()
+        {
+            self.shortcut_capture = None;
+            self.shortcut_entry = None;
+        }
+        let mut defaults = Settings {
+            recorder: draft.recorder,
+            native_hotkeys: draft.native_hotkeys,
+            ..Settings::default()
+        };
+        if let Some(((on, off), (default_on, default_off))) =
+            draft.shortcut_bindings().zip(defaults.shortcut_bindings())
+        {
+            for (start, binding, default) in [
+                (true, &mut *on, default_on),
+                (false, &mut *off, default_off),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if start {
+                        "Start recording"
+                    } else {
+                        "Stop recording"
+                    });
+                    ui.label(
+                        binding
+                            .as_ref()
+                            .map_or_else(|| "Unassigned".into(), Shortcut::label),
+                    );
+                    let capture = if self.shortcut_capture == Some(start) {
+                        "Press shortcut (Esc cancels)"
+                    } else {
+                        "Record shortcut"
+                    };
+                    if ui.button(capture).clicked() {
+                        self.shortcut_entry = None;
+                        self.shortcut_capture = Some(start);
+                    }
+                    if ui
+                        .button("Type shortcut")
+                        .on_hover_text("Enter a key such as F21 without pressing it")
+                        .clicked()
+                    {
+                        self.shortcut_capture = None;
+                        self.shortcut_entry = Some((
+                            start,
+                            binding.as_ref().map_or_else(String::new, Shortcut::label),
+                        ));
+                        self.error = None;
+                    }
+                    if ui.button("Clear").clicked() {
+                        *binding = None;
+                        self.shortcut_capture = None;
+                        self.shortcut_entry = None;
+                    }
+                    if ui.button("Default").clicked() {
+                        *binding = default.clone();
+                        self.shortcut_capture = None;
+                        self.shortcut_entry = None;
+                    }
+                });
+                if self
+                    .shortcut_entry
+                    .as_ref()
+                    .is_some_and(|(on, _)| *on == start)
+                    && let Some((_, mut text)) = self.shortcut_entry.take()
                 {
-                    self.shortcut_capture = None;
-                    self.shortcut_entry = None;
-                }
-                let mut defaults = Settings { recorder: draft.recorder, native_hotkeys: draft.native_hotkeys, ..Settings::default() };
-                if let Some(((on, off), (default_on, default_off))) =
-                    draft.shortcut_bindings().zip(defaults.shortcut_bindings())
-                {
-                    for (start, binding, default) in [(true, &mut *on, default_on), (false, &mut *off, default_off)] {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(if start { "Start recording" } else { "Stop recording" });
-                            ui.label(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
-                            let capture = if self.shortcut_capture == Some(start) { "Press shortcut (Esc cancels)" } else { "Record shortcut" };
-                            if ui.button(capture).clicked() {
-                                self.shortcut_entry = None;
-                                self.shortcut_capture = Some(start);
-                            }
-                            if ui.button("Type shortcut").on_hover_text("Enter a key such as F21 without pressing it").clicked() {
-                                self.shortcut_capture = None;
-                                self.shortcut_entry = Some((start, binding.as_ref().map_or_else(String::new, Shortcut::label)));
-                                self.error = None;
-                            }
-                            if ui.button("Clear").clicked() {
-                                *binding = None;
-                                self.shortcut_capture = None;
-                                self.shortcut_entry = None;
-                            }
-                            if ui.button("Default").clicked() {
-                                *binding = default.clone();
-                                self.shortcut_capture = None;
-                                self.shortcut_entry = None;
-                            }
-                        });
-                        if self.shortcut_entry.as_ref().is_some_and(|(on, _)| *on == start)
-                            && let Some((_, mut text)) = self.shortcut_entry.take()
-                        {
-                            let mut keep = true;
-                            ui.horizontal_wrapped(|ui| {
-                                let input = ui.add(text_field(&mut text)
-                                    .hint_text("F21 or Ctrl+Shift+R").desired_width(180.0));
-                                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                                if ui.button("Apply shortcut").clicked() || enter {
-                                    match typed_shortcut(&text) {
-                                        Ok(shortcut) => {
-                                            *binding = Some(shortcut);
-                                            self.error = None;
-                                            keep = false;
-                                        }
-                                        Err(error) => self.error = Some(error),
-                                    }
-                                }
-                                if ui.button("Cancel entry").clicked() {
+                    let mut keep = true;
+                    ui.horizontal_wrapped(|ui| {
+                        let input = ui.add(
+                            text_field(&mut text)
+                                .hint_text("F21 or Ctrl+Shift+R")
+                                .desired_width(180.0),
+                        );
+                        let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Apply shortcut").clicked() || enter {
+                            match typed_shortcut(&text) {
+                                Ok(shortcut) => {
+                                    *binding = Some(shortcut);
                                     self.error = None;
                                     keep = false;
                                 }
-                            });
-                            if keep { self.shortcut_entry = Some((start, text)); }
+                                Err(error) => self.error = Some(error),
+                            }
                         }
-                    }
-                    if on.is_some() && on == off {
-                        ui.colored_label(WARN, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
+                        if ui.button("Cancel entry").clicked() {
+                            self.error = None;
+                            keep = false;
+                        }
+                    });
+                    if keep {
+                        self.shortcut_entry = Some((start, text));
                     }
                 }
-        });
+            }
+            if on.is_some() && on == off {
+                ui.colored_label(
+                    WARN,
+                    "Start and stop share a shortcut. Use this with a recorder toggle binding.",
+                );
+            }
+        }
     }
 }
 
