@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Plan camera cuts, preview sequences, and record saved iRacing replays with iRacing Shot Planner for Windows.">
+  <title>iRacing Shot Planner</title>
+  <link rel="icon" type="image/png" href="assets/shot-planner.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="downloads.js" defer></script>
+</head>
+<body>
+  <header class="header">
+    <div class="shell header-inner">
+      <a class="brand" href="#top">
+        <img src="assets/shot-planner.png" width="36" height="36" alt="">
+        <span>iRacing Shot Planner</span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#download">Downloads</a>
+        <a href="#privacy">Privacy</a>
+        <a href="https://github.com/Jordessey/iRacing-Shot-Planner">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="shell hero" aria-labelledby="title">
+      <div class="intro">
+        <h1 id="title">Direct your iRacing replays.</h1>
+        <p>Plan camera cuts, preview the sequence in iRacing, and record the shots you want to keep.</p>
+        <div class="actions">
+          <a class="button primary" href="#download">Get Shot Planner</a>
+          <span class="platform">Windows x64</span>
+        </div>
+      </div>
+      <figure class="app-preview">
+        <img src="assets/sequence.webp" width="1250" height="750" alt="Shot Planner’s Sequence workspace with camera cuts in the event list, a shot inspector, and replay controls docked along the bottom.">
+      </figure>
+    </section>
+
+    <section class="shell features" aria-label="Features">
+      <div class="feature">
+        <h2>Sequence</h2>
+        <p>Set frame-accurate camera cuts and replay jumps. Use incident navigation to find the next shot.</p>
+      </div>
+      <div class="feature">
+        <h2>Camera groups</h2>
+        <p>Rotate cameras in sequence or at random while following a driver, the leader, or an incident.</p>
+      </div>
+      <div class="feature">
+        <h2>Recording</h2>
+        <p>Choose when capture starts and stops using OBS Studio, NVIDIA ShadowPlay, or iRacing’s built-in capture.</p>
+      </div>
+    </section>
+
+    <section class="shell" id="download" aria-labelledby="download-title">
+      <div class="download-panel">
+        <div>
+          <h2 id="download-title">Download Shot Planner</h2>
+          <p>For Windows 10 or later on x64. Open a saved replay in iRacing to connect.</p>
+          <p id="release-status" class="release-status" role="status">Check GitHub Releases for published Windows installers.</p>
+        </div>
+        <div class="download-actions">
+          <a class="button primary" id="installer" hidden>Download Windows installer</a>
+          <a class="button secondary" id="release-page" href="https://github.com/Jordessey/iRacing-Shot-Planner/releases">GitHub Releases</a>
+          <a id="checksum" hidden>SHA-256 checksum</a>
+          <a href="#code-signing-policy">Code signing policy</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="shell policies">
+      <section id="code-signing-policy" aria-labelledby="signing-title">
+        <h2 id="signing-title">Code signing policy</h2>
+        <p>iRacing Shot Planner plans to use free code signing from <a href="https://about.signpath.io/">SignPath.io</a>, with a certificate from the <a href="https://signpath.org/">SignPath Foundation</a>. Signing is pending. Check the release notes for the signing status of each build.</p>
+        <p><a href="https://github.com/Jordessey">Jordan Sharplin</a> maintains the project, reviews contributions, and approves releases.</p>
+      </section>
+      <section id="privacy" aria-labelledby="privacy-title">
+        <h2 id="privacy-title">Privacy</h2>
+        <p>Shot Planner sends no analytics. It reads replay information from iRacing on your computer and saves projects and preferences locally. When you use OBS Studio, Shot Planner connects to OBS on the same computer and keeps the OBS password in memory until the app closes. Your chosen recorder manages your recordings.</p>
+        <p>Starting with v0.1.12, <strong>Check for updates</strong> contacts GitHub and downloads a verified installer when a newer stable release is available. Update requests send no replay data, projects, or recorder settings. This site checks GitHub for published downloads. See <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub’s privacy statement</a>.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <p>An independent project. iRacing is a trademark of iRacing.com Motorsport Simulations.</p>
+      <nav aria-label="Project links">
+        <a href="https://github.com/Jordessey/iRacing-Shot-Planner/issues">Support</a>
+        <a href="https://github.com/Jordessey/iRacing-Shot-Planner/blob/main/LICENSE">MIT license</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
