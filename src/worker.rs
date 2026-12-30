@@ -1,0 +1,637 @@
+//! Serializes simulator operations and keeps automation off the UI thread.
+use crate::{
+    backend::{Command, Demo, Replay, Snapshot, Speed, checked_seek},
+    domain::{Event, Frame, Project, Recorder, Settings, Target},
+    engine::Engine,
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
+const START_TIMEOUT: Duration = Duration::from_secs(3);
+const FINAL_CUT_TAIL: Duration = Duration::from_millis(250);
+
+pub enum Intent {
+    Connect {
+        demo: bool,
+    },
+    Transport(Command),
+    PreviewNode {
+        frame: Frame,
+        cut: Option<(u16, String)>,
+    },
+    Start {
+        project: Project,
+        settings: Settings,
+        record: bool,
+    },
+    Stop,
+    StopCapture,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub demo: bool,
+    pub snapshot: Option<Snapshot>,
+    pub running: bool,
+    pub recording: Option<&'static str>,
+    pub waiting: bool,
+    pub active_node: Option<Frame>,
+    pub rotation: Option<(String, usize)>,
+    pub error: Option<String>,
+}
+
+pub struct Worker {
+    tx: Option<SyncSender<Intent>>,
+    status: Arc<Mutex<Status>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub fn spawn(demo: bool) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(32);
+        let status = Arc::new(Mutex::new(Status {
+            demo,
+            ..Status::default()
+        }));
+        let shared = Arc::clone(&status);
+        let thread = thread::Builder::new()
+            .name("replay-control".into())
+            .spawn(move || {
+                run(rx, shared, demo);
+            })?;
+        Ok(Self {
+            tx: Some(tx),
+            status,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn send(&self, intent: Intent) -> Result<(), String> {
+        self.tx
+            .as_ref()
+            .ok_or("Replay worker is stopped")?
+            .try_send(intent)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => "Replay controls are busy. Try again.".into(),
+                mpsc::TrySendError::Disconnected(_) => "Replay worker stopped".into(),
+            })
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(worker) = self.thread.take()
+            && worker.join().is_err()
+        {
+            log::error!("Replay worker panicked");
+        }
+    }
+}
+
+struct Run {
+    engine: Engine,
+    start_deadline: Instant,
+    started: bool,
+    stop_on_final: bool,
+    final_deadline: Option<Instant>,
+}
+
+enum Capture {
+    Starting(Instant),
+    Native,
+    Stopping(Instant),
+    StopUnconfirmed,
+    External(Settings),
+}
+
+struct Preview {
+    frame: Frame,
+    cut: Option<(u16, String)>,
+    deadline: Instant,
+}
+
+struct Controller {
+    replay: Box<dyn Replay>,
+    status: Status,
+    run: Option<Run>,
+    preview: Option<Preview>,
+    capture: Option<Capture>,
+    prior_ui: Option<bool>,
+}
+
+fn platform(demo: bool) -> Box<dyn Replay> {
+    #[cfg(windows)]
+    if !demo {
+        return Box::new(crate::backend::WindowsReplay::default());
+    }
+    let _ = demo;
+    Box::<Demo>::default()
+}
+
+fn run(rx: Receiver<Intent>, shared: Arc<Mutex<Status>>, demo: bool) {
+    let mut controller = Controller {
+        replay: platform(demo),
+        status: Status {
+            demo,
+            ..Status::default()
+        },
+        run: None,
+        preview: None,
+        capture: None,
+        prior_ui: None,
+    };
+    let mut next_poll = Instant::now();
+    loop {
+        let now = Instant::now();
+        if now >= next_poll {
+            if let Err(error) = controller.poll(now) {
+                controller.fail(error, now);
+            }
+            next_poll = now
+                + if controller.status.snapshot.is_some() {
+                    Duration::from_millis(16)
+                } else {
+                    Duration::from_millis(350)
+                };
+            controller.publish(&shared);
+        }
+        match rx.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            Ok(intent) => {
+                let now = Instant::now();
+                if let Err(error) = controller.intent(intent, now) {
+                    controller.report(error);
+                }
+                controller.publish(&shared);
+                next_poll = now;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                controller
+                    .stop(Instant::now(), controller.run.is_some())
+                    .unwrap_or_else(|error| log::error!("{error}"));
+                return;
+            }
+        }
+    }
+}
+
+impl Controller {
+    fn publish(&mut self, shared: &Mutex<Status>) {
+        self.status.running = self.run.is_some();
+        self.status.waiting = self.preview.is_some()
+            || self
+                .run
+                .as_ref()
+                .is_some_and(|run| run.engine.waiting_for_seek());
+        self.status.active_node = self.run.as_ref().and_then(|run| run.engine.active_node);
+        self.status.rotation = self
+            .run
+            .as_ref()
+            .and_then(|run| run.engine.rotation())
+            .map(|(name, index)| (name.to_owned(), index));
+        self.status.recording = match &self.capture {
+            Some(Capture::Starting(_)) => Some("Starting iRacing capture"),
+            Some(Capture::Native) if self.status.demo => Some("Simulated recording"),
+            Some(Capture::Native) => Some("iRacing recording"),
+            Some(Capture::Stopping(_)) => Some("Stopping iRacing capture"),
+            Some(Capture::StopUnconfirmed) => Some("iRacing capture stop unconfirmed"),
+            Some(Capture::External(_)) if self.status.demo => Some("Simulated recording"),
+            Some(Capture::External(settings)) => Some(match settings.recorder {
+                Recorder::Obs => "OBS recording requested",
+                _ => "ShadowPlay recording requested",
+            }),
+            None => None,
+        };
+        *shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.status.clone();
+    }
+
+    fn report(&mut self, error: String) {
+        if self.status.error.as_deref() != Some(&error) {
+            log::warn!("{error}");
+        }
+        self.status.error = Some(error);
+    }
+
+    fn fail(&mut self, error: String, now: Instant) {
+        let cleanup = self.stop(now, self.run.is_some());
+        self.report(match cleanup {
+            Ok(()) => error,
+            Err(cleanup) => format!("{error}. Cleanup: {cleanup}"),
+        });
+    }
+
+    fn intent(&mut self, intent: Intent, now: Instant) -> Result<(), String> {
+        match intent {
+            Intent::Connect { demo } => {
+                self.stop(now, self.run.is_some())?;
+                if self.capture.is_some() {
+                    return Err("Wait for capture to stop before switching replay sources".into());
+                }
+                #[cfg(not(windows))]
+                if !demo {
+                    return Err("Live iRacing requires Windows".into());
+                }
+                self.replay = platform(demo);
+                self.status = Status {
+                    demo,
+                    ..Status::default()
+                };
+                self.prior_ui = None;
+                return Ok(());
+            }
+            Intent::Stop => {
+                self.stop(now, true)?;
+                self.status.error = None;
+                return Ok(());
+            }
+            Intent::StopCapture => {
+                self.stop_capture(now)?;
+                self.status.error = None;
+                return Ok(());
+            }
+            _ => {}
+        }
+        let snapshot = self
+            .status
+            .snapshot
+            .clone()
+            .ok_or("Open an iRacing replay to use the transport")?;
+        if !snapshot.session.replay {
+            return Err("Open a saved replay to enable editing and transport".into());
+        }
+        match intent {
+            Intent::Transport(command) => {
+                if matches!(command, Command::Cut { .. } | Command::UiHidden(_)) {
+                    self.replay.send(&command)?;
+                } else {
+                    self.stop(now, self.run.is_some())?;
+                    self.replay.send(&command)?;
+                }
+            }
+            Intent::PreviewNode { frame, cut } => {
+                let seek = checked_seek(frame)?;
+                self.stop(now, true)?;
+                self.replay.send(&seek)?;
+                self.preview = Some(Preview {
+                    frame,
+                    cut,
+                    deadline: now + Duration::from_secs(8),
+                });
+            }
+            Intent::Start {
+                project,
+                settings,
+                record,
+            } => {
+                self.start(project, settings, record, &snapshot, now)?;
+            }
+            _ => {}
+        }
+        self.status.error = None;
+        Ok(())
+    }
+
+    fn start(
+        &mut self,
+        project: Project,
+        settings: Settings,
+        record: bool,
+        snap: &Snapshot,
+        now: Instant,
+    ) -> Result<(), String> {
+        settings.validate()?;
+        project.validate()?;
+        if !self.status.demo
+            && project.session_id.is_some()
+            && project.session_id != snap.session.id
+        {
+            return Err("This project belongs to a different replay".into());
+        }
+        for node in project.nodes.values().filter(|node| node.enabled) {
+            if let Event::Cut { car, target } = &node.event {
+                if !snap
+                    .session
+                    .drivers
+                    .iter()
+                    .any(|driver| driver.raw_number == *car)
+                {
+                    return Err(format!("Car {car} is unavailable in this replay"));
+                }
+                let cameras = match target {
+                    Target::Camera(name) => std::slice::from_ref(name),
+                    Target::Group(name) => &project.groups[name].cameras[..],
+                };
+                for camera in cameras {
+                    if !snap.session.cameras.iter().any(|view| &view.name == camera) {
+                        return Err(format!("Camera ‘{camera}’ is unavailable in this replay"));
+                    }
+                }
+            }
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        let engine = Engine::new(project, snap.frame, seed)?;
+        if record && settings.stop_on_final && !engine.has_remaining_cut() {
+            return Err("Rewind to a cut or turn off automatic recording stop in Settings".into());
+        }
+        if self.capture.is_some() {
+            return Err("Stop the current recording before starting another sequence".into());
+        }
+        if record {
+            self.replay.recording_ready(&settings, snap)?;
+        }
+        self.stop(now, false)?;
+
+        if record && settings.hide_ui_recording || !record && settings.hide_ui_playback {
+            let state = snap
+                .camera_state
+                .ok_or("Simulator camera state is unavailable")?;
+            self.replay.send(&Command::UiHidden(true))?;
+            self.prior_ui = Some(state & 8 != 0);
+        }
+        self.run = Some(Run {
+            engine,
+            start_deadline: now + CAPTURE_TIMEOUT + START_TIMEOUT,
+            started: false,
+            stop_on_final: record && settings.stop_on_final,
+            final_deadline: None,
+        });
+
+        let result = self.begin_playback(settings, record, now);
+        if result.is_err() {
+            self.stop(now, true)
+                .unwrap_or_else(|error| log::error!("{error}"));
+        }
+        result
+    }
+
+    fn begin_playback(
+        &mut self,
+        settings: Settings,
+        record: bool,
+        now: Instant,
+    ) -> Result<(), String> {
+        if record {
+            self.replay.send(&Command::Speed(Speed::PAUSE))?;
+            if settings.recorder == Recorder::InSim {
+                self.replay.send(&Command::NativeCapture(true))?;
+                self.capture = Some(Capture::Starting(now + CAPTURE_TIMEOUT));
+                return Ok(());
+            }
+            self.replay
+                .external_capture(&settings.recording_shortcut(true)?)?;
+            self.capture = Some(Capture::External(settings));
+        }
+        self.replay.send(&Command::Speed(Speed::PLAY))
+    }
+
+    fn stop_capture(&mut self, now: Instant) -> Result<(), String> {
+        match &self.capture {
+            Some(Capture::Starting(_) | Capture::Native | Capture::StopUnconfirmed) => {
+                self.replay.send(&Command::NativeCapture(false))?;
+                self.capture = Some(Capture::Stopping(now + CAPTURE_TIMEOUT));
+            }
+            Some(Capture::External(settings)) => {
+                self.replay.external_ready(settings.recorder)?;
+                self.replay
+                    .external_capture(&settings.recording_shortcut(false)?)?;
+                self.capture = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, now: Instant, pause: bool) -> Result<(), String> {
+        self.run = None;
+        self.preview = None;
+        let paused = if pause
+            && self
+                .status
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| snap.session.replay)
+        {
+            self.replay.send(&Command::Speed(Speed::PAUSE))
+        } else {
+            Ok(())
+        };
+        let stopped = self.stop_capture(now);
+        let restored = if let Some(hidden) = self.prior_ui
+            && self
+                .status
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| snap.session.replay)
+        {
+            self.replay
+                .send(&Command::UiHidden(hidden))
+                .inspect(|()| self.prior_ui = None)
+        } else {
+            Ok(())
+        };
+        paused.and(stopped).and(restored)
+    }
+
+    fn disconnect(&mut self) {
+        self.prior_ui = None;
+        if !matches!(self.capture, Some(Capture::External(_))) {
+            self.capture = None;
+        }
+    }
+
+    fn poll(&mut self, now: Instant) -> Result<(), String> {
+        let sample = self.replay.poll(now);
+        if let Err(error) = &sample {
+            self.status.snapshot = None;
+            self.disconnect();
+            return Err(error.clone());
+        }
+        let previous = self.status.snapshot.take();
+        self.status.snapshot = sample?;
+        let Some(snap) = self.status.snapshot.clone() else {
+            if previous.is_some() {
+                self.disconnect();
+                return Err(
+                    "Replay disconnected. Check the recorder if a capture was active".into(),
+                );
+            }
+            return Ok(());
+        };
+        if let Some(old) = previous
+            && (old.session.id != snap.session.id || old.session.replay != snap.session.replay)
+        {
+            self.prior_ui = None;
+            if !matches!(self.capture, Some(Capture::External(_))) {
+                self.capture = None;
+            }
+            self.stop(now, false)?;
+            return Ok(());
+        }
+        match self.capture {
+            Some(Capture::Starting(_)) if snap.native_active => {
+                self.capture = Some(Capture::Native);
+                self.replay.send(&Command::Speed(Speed::PLAY))?;
+            }
+            Some(Capture::Starting(deadline)) if now >= deadline => {
+                return Err("iRacing did not confirm capture start".into());
+            }
+            Some(Capture::Native) if !snap.native_active => {
+                self.capture = None;
+                return Err("iRacing stopped recording".into());
+            }
+            Some(Capture::Stopping(_) | Capture::StopUnconfirmed) if !snap.native_active => {
+                self.capture = None
+            }
+            Some(Capture::Stopping(deadline)) if now >= deadline => {
+                self.capture = Some(Capture::StopUnconfirmed);
+                self.report(
+                    "iRacing did not confirm capture stop. Check iRacing or retry Stop recording"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+        if let Some(preview) = &self.preview {
+            if snap.frame == preview.frame && snap.speed == Speed::PAUSE {
+                let cut = self.preview.take().and_then(|preview| preview.cut);
+                if let Some((car, camera)) = cut {
+                    self.replay.send(&Command::Cut { car, camera })?;
+                }
+            } else if now >= preview.deadline {
+                return Err(format!("Replay did not reach frame {}", preview.frame));
+            }
+        }
+        let Some(run) = &mut self.run else {
+            return Ok(());
+        };
+        if matches!(self.capture, Some(Capture::Starting(_))) {
+            return Ok(());
+        }
+        let waiting = run.engine.waiting_for_seek();
+        if !waiting && snap.speed != Speed::PLAY {
+            if run.started {
+                self.stop(now, false)?;
+            } else if now >= run.start_deadline {
+                return Err("iRacing did not confirm playback start".into());
+            }
+            return Ok(());
+        }
+        if !waiting {
+            run.started = true;
+        }
+        let advance = run.engine.tick(snap.frame, snap.speed, now)?;
+        if waiting && !run.engine.waiting_for_seek() {
+            run.started = false;
+            run.start_deadline = now + START_TIMEOUT;
+        }
+        for command in advance.commands {
+            self.replay.send(&command)?;
+        }
+        if advance.final_cut && run.stop_on_final {
+            run.final_deadline = Some(now + FINAL_CUT_TAIL);
+        }
+        if run.final_deadline.is_some_and(|deadline| now >= deadline) {
+            self.stop(now, true)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Shortcut;
+
+    struct DisconnectingReplay {
+        demo: Demo,
+        disconnected: bool,
+        external_commands: Arc<Mutex<Vec<Shortcut>>>,
+    }
+
+    impl Replay for DisconnectingReplay {
+        fn poll(&mut self, now: Instant) -> Result<Option<Snapshot>, String> {
+            if self.disconnected {
+                Ok(None)
+            } else {
+                self.demo.poll(now)
+            }
+        }
+
+        fn send(&mut self, command: &Command) -> Result<(), String> {
+            self.demo.send(command)
+        }
+
+        fn external_ready(&mut self, _: Recorder) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn external_capture(&mut self, shortcut: &Shortcut) -> Result<(), String> {
+            self.external_commands
+                .lock()
+                .unwrap()
+                .push(shortcut.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn disconnect_stops_the_external_recorder_using_the_saved_stop_binding() {
+        let now = Instant::now();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut backend = DisconnectingReplay {
+            demo: Demo::default(),
+            disconnected: false,
+            external_commands: Arc::clone(&calls),
+        };
+        let snapshot = backend.poll(now).unwrap();
+        backend.disconnected = true;
+        let default = Settings::default();
+        let stop = Shortcut {
+            key: "F10".into(),
+            ..default.stop.unwrap()
+        };
+        let settings = Settings {
+            recorder: Recorder::Obs,
+            stop: Some(stop.clone()),
+            ..Settings::default()
+        };
+        let mut worker = Controller {
+            replay: Box::new(backend),
+            status: Status {
+                snapshot,
+                ..Status::default()
+            },
+            run: None,
+            preview: None,
+            capture: Some(Capture::External(settings)),
+            prior_ui: Some(false),
+        };
+        let error = worker.poll(now).unwrap_err();
+        assert!(error.contains("disconnected"));
+        worker.fail(error, now);
+        assert_eq!(*calls.lock().unwrap(), [stop]);
+        assert!(worker.capture.is_none());
+        assert!(worker.prior_ui.is_none());
+        assert!(worker.status.error.is_some());
+    }
+}

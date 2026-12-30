@@ -1,0 +1,265 @@
+//! Replay and capture interfaces. The demo drives the same commands as Windows.
+use crate::domain::{Frame, MAX_FRAME, REPLAY_FPS, Recorder, Settings, Shortcut};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[cfg(any(test, windows))]
+mod session_info;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::WindowsReplay;
+
+#[derive(Clone, Debug)]
+pub struct Driver {
+    pub index: usize,
+    pub raw_number: u16,
+    pub number: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Camera {
+    pub number: u16,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub id: Option<u64>,
+    pub name: String,
+    pub replay: bool,
+    pub drivers: Vec<Driver>,
+    pub cameras: Vec<Camera>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Speed {
+    pub value: i16,
+    pub slow: bool,
+}
+
+impl Speed {
+    pub const PAUSE: Self = Self {
+        value: 0,
+        slow: false,
+    };
+    pub const PLAY: Self = Self {
+        value: 1,
+        slow: false,
+    };
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub session: Arc<Session>,
+    pub frame: Frame,
+    pub end: Frame,
+    pub speed: Speed,
+    pub car: Option<usize>,
+    pub camera: Option<u16>,
+    pub camera_state: Option<u16>,
+    pub active_drivers: u64,
+    pub positions: [i32; 64],
+    pub session_number: i32,
+    pub native_available: bool,
+    pub native_active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    PreviousSession,
+    NextSession,
+    PreviousLap,
+    NextLap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Speed(Speed),
+    Seek(Frame),
+    Search(Search),
+    Cut { car: u16, camera: String },
+    UiHidden(bool),
+    NativeCapture(bool),
+}
+
+pub trait Replay: Send {
+    fn poll(&mut self, now: Instant) -> Result<Option<Snapshot>, String>;
+    fn send(&mut self, command: &Command) -> Result<(), String>;
+    fn external_ready(&mut self, recorder: Recorder) -> Result<(), String>;
+    fn external_capture(&mut self, shortcut: &Shortcut) -> Result<(), String>;
+
+    fn recording_ready(&mut self, config: &Settings, snapshot: &Snapshot) -> Result<(), String> {
+        match config.recorder {
+            Recorder::None => Err("Choose a recording method in Settings".into()),
+            Recorder::InSim if !snapshot.native_available => {
+                Err("Enable video and screen capture in iRacing and restart the simulator".into())
+            }
+            Recorder::InSim if snapshot.native_active => Err("iRacing is already recording".into()),
+            Recorder::InSim => Ok(()),
+            recorder => {
+                config.recording_shortcut(true)?.virtual_key()?;
+                config.recording_shortcut(false)?.virtual_key()?;
+                self.external_ready(recorder)
+            }
+        }
+    }
+}
+
+pub struct Demo {
+    snapshot: Snapshot,
+    last: Option<Instant>,
+    fraction: f64,
+    external_active: bool,
+}
+
+impl Default for Demo {
+    fn default() -> Self {
+        let drivers = [
+            (12, "Maya Chen"),
+            (27, "Theo Martin"),
+            (54, "Alex Rivera"),
+            (8, "Sam Bennett"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (raw_number, name))| Driver {
+            index,
+            raw_number,
+            number: raw_number.to_string(),
+            name: name.into(),
+        })
+        .collect();
+        let cameras = ["Trackside", "Chase", "Cockpit", "Helicopter", "Pit Lane"]
+            .into_iter()
+            .zip(1..)
+            .map(|(name, number)| Camera {
+                number,
+                name: name.into(),
+            })
+            .collect();
+        let mut positions = [0; 64];
+        positions[..4].copy_from_slice(&[1, 2, 3, 4]);
+        Self {
+            snapshot: Snapshot {
+                session: Arc::new(Session {
+                    id: None,
+                    name: "Sunset Sprint • Demo replay".into(),
+                    replay: true,
+                    drivers,
+                    cameras,
+                }),
+                frame: 0,
+                end: 4_320,
+                speed: Speed::PAUSE,
+                car: Some(0),
+                camera: Some(1),
+                camera_state: Some(0),
+                active_drivers: 0b1111,
+                positions,
+                session_number: 0,
+                native_available: true,
+                native_active: false,
+            },
+            last: None,
+            fraction: 0.0,
+            external_active: false,
+        }
+    }
+}
+
+impl Replay for Demo {
+    fn poll(&mut self, now: Instant) -> Result<Option<Snapshot>, String> {
+        let elapsed = self
+            .last
+            .replace(now)
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        let speed = self.snapshot.speed;
+        let rate = if speed.slow {
+            f64::from(speed.value.signum()) / f64::from(speed.value.abs().max(1))
+        } else {
+            f64::from(speed.value)
+        };
+        if speed.value != 0 {
+            let advance = elapsed.as_secs_f64() * f64::from(REPLAY_FPS) * rate + self.fraction;
+            self.fraction = advance.fract();
+            let frame = i64::from(self.snapshot.frame) + advance.trunc() as i64;
+            self.snapshot.frame = frame.clamp(0, i64::from(self.snapshot.end)) as Frame;
+            if frame < 0 || frame >= i64::from(self.snapshot.end) {
+                self.snapshot.speed = Speed::PAUSE;
+            }
+        }
+        Ok(Some(self.snapshot.clone()))
+    }
+
+    fn send(&mut self, command: &Command) -> Result<(), String> {
+        match command {
+            Command::Speed(speed) => {
+                self.snapshot.speed = *speed;
+                self.fraction = 0.0;
+            }
+            Command::Seek(frame) => {
+                self.snapshot.frame = (*frame).min(self.snapshot.end);
+                self.fraction = 0.0;
+            }
+            Command::Search(search) => {
+                let (stride, forward) = match search {
+                    Search::PreviousLap => (720, false),
+                    Search::NextLap => (720, true),
+                    Search::PreviousSession => (2160, false),
+                    Search::NextSession => (2160, true),
+                };
+                let frame = self.snapshot.frame;
+                let section = if forward {
+                    frame / stride + 1
+                } else {
+                    frame.saturating_sub(1) / stride
+                };
+                self.send(&Command::Seek(section * stride))?;
+            }
+            Command::Cut { car, camera } => {
+                let driver = self
+                    .snapshot
+                    .session
+                    .drivers
+                    .iter()
+                    .find(|driver| driver.raw_number == *car)
+                    .ok_or_else(|| format!("Car {car} is unavailable"))?;
+                let camera = self
+                    .snapshot
+                    .session
+                    .cameras
+                    .iter()
+                    .find(|view| &view.name == camera)
+                    .ok_or_else(|| format!("Camera ‘{camera}’ is unavailable"))?;
+                self.snapshot.car = Some(driver.index);
+                self.snapshot.camera = Some(camera.number);
+            }
+            Command::UiHidden(hidden) => {
+                self.snapshot.camera_state = Some(if *hidden { 8 } else { 0 })
+            }
+            Command::NativeCapture(start) => self.snapshot.native_active = *start,
+        }
+        Ok(())
+    }
+
+    fn external_ready(&mut self, _: Recorder) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn external_capture(&mut self, _: &Shortcut) -> Result<(), String> {
+        self.external_active = !self.external_active;
+        Ok(())
+    }
+}
+
+pub fn checked_seek(frame: Frame) -> Result<Command, String> {
+    if frame > MAX_FRAME {
+        Err("Frame exceeds the supported range".into())
+    } else {
+        Ok(Command::Seek(frame))
+    }
+}

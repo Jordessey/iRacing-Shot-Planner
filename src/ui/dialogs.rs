@@ -1,0 +1,340 @@
+use super::*;
+use iracing_shot_planner::domain::{Recorder, Shortcut};
+
+impl Planner {
+    pub(super) fn save_current(&mut self) {
+        if let Some(path) = self.project_path.clone() {
+            self.save(path);
+        } else {
+            self.open_file(FileTask::SaveAs);
+        }
+    }
+
+    pub(super) fn file_action_or_error(&mut self, action: &'static str) {
+        if self.status.running || self.status.recording.is_some() {
+            self.error = Some("Stop the sequence and recorder before switching projects".into());
+        } else if self.dirty {
+            self.confirmation = Some(action);
+        } else {
+            self.file_action(action);
+        }
+    }
+
+    fn file_action(&mut self, action: &str) {
+        match action {
+            "new" => self.replace_project(
+                Project {
+                    session_id: self
+                        .status
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snap| snap.session.id),
+                    ..Project::default()
+                },
+                None,
+                false,
+            ),
+            "open" => self.open_file(FileTask::Open),
+            "import" => self.open_file(FileTask::Import),
+            "clear" => {
+                if !self.status.running {
+                    self.project.nodes.clear();
+                    self.node = None;
+                    self.mark_dirty();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_file(&mut self, task: FileTask) {
+        let path = match task {
+            FileTask::SaveAs => self
+                .project_path
+                .clone()
+                .unwrap_or_else(|| self.root.join("projects").join("replay.shotplan.json")),
+            _ => self.root.join("projects"),
+        };
+        self.file = Some(FileDialog {
+            task,
+            path: path.display().to_string(),
+            overwrite: false,
+            title: self.project.title.clone(),
+        });
+    }
+
+    pub(super) fn file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.file.take() else {
+            return;
+        };
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("project file")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 60.0).clamp(320.0, 490.0));
+            ui.heading(match dialog.task {
+                FileTask::Open => "Open project",
+                FileTask::Import => "Import legacy timeline",
+                FileTask::SaveAs => "Save project as",
+            });
+            ui.label(if dialog.task == FileTask::Import {
+                "Path to the original .timeline file"
+            } else {
+                "Project file path"
+            });
+            if ui
+                .add(egui::TextEdit::singleline(&mut dialog.path).desired_width(f32::INFINITY))
+                .changed()
+            {
+                dialog.overwrite = false;
+                self.error = None;
+            }
+            if dialog.task == FileTask::SaveAs {
+                ui.label("Project title");
+                ui.text_edit_singleline(&mut dialog.title);
+            }
+            if dialog.overwrite {
+                ui.colored_label(
+                    AMBER,
+                    "A file exists at this path. Choose Replace file to overwrite it.",
+                );
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(DANGER, error);
+            }
+            ui.horizontal(|ui| {
+                let action = match dialog.task {
+                    FileTask::Open => "Open",
+                    FileTask::Import => "Import",
+                    FileTask::SaveAs if dialog.overwrite => "Replace file",
+                    FileTask::SaveAs => "Save",
+                };
+                if ui.add(primary(action)).clicked() {
+                    close = self.apply_file_dialog(&mut dialog);
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if !close && !modal.should_close() {
+            self.file = Some(dialog);
+        }
+    }
+
+    fn apply_file_dialog(&mut self, dialog: &mut FileDialog) -> bool {
+        let trimmed = dialog.path.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            self.error = Some("Enter a file path".into());
+            return false;
+        }
+        let path = PathBuf::from(trimmed);
+        if dialog.task == FileTask::SaveAs {
+            if !dialog.overwrite && path.exists() && self.project_path.as_ref() != Some(&path) {
+                dialog.overwrite = true;
+                return false;
+            }
+            if dialog.title.trim().is_empty() {
+                self.error = Some("Enter a project title".into());
+                return false;
+            }
+            let old_title =
+                std::mem::replace(&mut self.project.title, dialog.title.trim().to_owned());
+            if self.save(path) {
+                self.autosave = false;
+                return true;
+            }
+            self.project.title = old_title;
+            return false;
+        }
+        let result = if dialog.task == FileTask::Open {
+            storage::load_project(&path)
+        } else {
+            storage::import_legacy(&path)
+        };
+        match result {
+            Ok(project) => {
+                let imported = dialog.task == FileTask::Import;
+                self.replace_project(project, (!imported).then_some(path), false);
+                self.dirty = imported;
+                self.error = None;
+                self.notice = Some(
+                    if imported {
+                        "Legacy timeline imported"
+                    } else {
+                        "Project opened"
+                    }
+                    .into(),
+                );
+                true
+            }
+            Err(error) => {
+                self.error = Some(format!("Opening {}: {error}", path.display()));
+                false
+            }
+        }
+    }
+
+    pub(super) fn confirmation_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirmation else {
+            return;
+        };
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
+            ui.set_width(350.0);
+            if action == "clear" {
+                ui.heading("Clear timeline events?");
+                ui.label("This removes every cut and skip in the current project.");
+            } else {
+                ui.heading("Discard unsaved changes?");
+                ui.label("Save the current project before continuing to keep your edits.");
+            }
+            ui.horizontal(|ui| {
+                let label = if action == "clear" {
+                    "Clear timeline"
+                } else {
+                    "Discard changes"
+                };
+                if ui.button(RichText::new(label).color(DANGER)).clicked() {
+                    close = true;
+                    if action == "close" {
+                        self.close_after = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    } else {
+                        self.file_action(action);
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close || response.should_close() {
+            self.confirmation = None;
+        }
+    }
+
+    pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.settings_edit.take() else {
+            return;
+        };
+        if let Some(start) = self.shortcut_capture {
+            let pressed = ctx.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+            });
+            if let Some((key, modifiers)) = pressed {
+                self.shortcut_capture = None;
+                if key != Key::Escape {
+                    let shortcut = Shortcut {
+                        ctrl: modifiers.ctrl,
+                        shift: modifiers.shift,
+                        alt: modifiers.alt,
+                        win: modifiers.mac_cmd,
+                        key: match key {
+                            Key::ArrowUp => "Up".into(),
+                            Key::ArrowDown => "Down".into(),
+                            Key::ArrowLeft => "Left".into(),
+                            Key::ArrowRight => "Right".into(),
+                            _ => format!("{key:?}"),
+                        },
+                    };
+                    if let Err(error) = shortcut.validate_assignment() {
+                        self.error = Some(error);
+                    } else {
+                        if start {
+                            draft.start = Some(shortcut);
+                        } else {
+                            draft.stop = Some(shortcut);
+                        }
+                        self.error = None;
+                        ctx.input_mut(|input| {
+                            input.consume_key(modifiers, key);
+                        });
+                    }
+                } else {
+                    ctx.input_mut(|input| {
+                        input.consume_key(modifiers, key);
+                    });
+                }
+            }
+        }
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 50.0).clamp(320.0, 510.0));
+            ui.heading("Settings");
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 155.0).max(230.0)).show(ui, |ui| {
+                ui.label(RichText::new("Recording").strong());
+                egui::ComboBox::from_id_salt("recorder").selected_text(draft.recorder.label()).show_ui(ui, |ui| {
+                    for mode in Recorder::ALL { ui.selectable_value(&mut draft.recorder, mode, mode.label()); }
+                });
+                match draft.recorder {
+                    Recorder::Obs => ui.colored_label(MUTED, "Assign matching global Start Recording and Stop Recording hotkeys in OBS."),
+                    Recorder::InSim => ui.colored_label(MUTED, "Enable video and screen capture in iRacing, then restart the simulator."),
+                    Recorder::ShadowPlay => ui.colored_label(MUTED, "Enable NVIDIA recording and set its recording toggle to Alt+F9."),
+                    Recorder::None => ui.colored_label(MUTED, "Choose a recording method to use Record."),
+                };
+                for (start, binding) in [(true, &mut draft.start), (false, &mut draft.stop)] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(if start { "OBS start" } else { "OBS stop" });
+                        ui.monospace(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
+                        let capture = if self.shortcut_capture == Some(start) { "Press shortcut (Esc cancels)" } else { "Record shortcut" };
+                        if ui.button(capture).clicked() { self.shortcut_capture = Some(start); }
+                        if ui.small_button("Clear").clicked() { *binding = None; self.shortcut_capture = None; }
+                        if ui.small_button("Default").clicked() {
+                            *binding = Settings::default().start;
+                            self.shortcut_capture = None;
+                        }
+                    });
+                }
+                if draft.start.is_some() && draft.start == draft.stop {
+                    ui.colored_label(AMBER, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
+                }
+                ui.checkbox(&mut draft.stop_on_final, "Stop recording just after the final cut");
+                ui.checkbox(&mut draft.hide_ui_recording, "Hide simulator UI during recording");
+                ui.checkbox(&mut draft.hide_ui_playback, "Hide simulator UI during preview");
+                ui.separator();
+                ui.label(RichText::new("Workspace").strong());
+                ui.checkbox(&mut draft.show_inactive, "Show inactive drivers");
+                ui.checkbox(&mut draft.sort_by_position, "Sort drivers by race position");
+                ui.checkbox(&mut draft.always_on_top, "Keep window on top");
+                ui.checkbox(&mut draft.show_ruler, "Show visual timeline");
+                ui.checkbox(&mut draft.show_capture, "Show recording controls");
+                ui.checkbox(&mut draft.show_search, "Show lap and session navigation");
+            });
+            if let Some(error) = &self.error { ui.colored_label(DANGER, error); }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(primary("Save settings")).clicked() {
+                    if let Err(error) = storage::save_settings(&self.root.join("settings.json"), &draft) {
+                        self.error = Some(format!("Saving settings: {error}"));
+                    } else {
+                        self.settings = draft.clone();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if draft.always_on_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else { egui::WindowLevel::Normal }));
+                        self.notice = Some("Settings saved".into());
+                        self.error = None;
+                        close = true;
+                    }
+                }
+                if ui.button("Restore defaults").clicked() {
+                    let size = draft.window_size;
+                    draft = Settings { window_size: size, ..Settings::default() };
+                    self.shortcut_capture = None;
+                }
+                if ui.button("Cancel").clicked() { close = true; }
+            });
+        });
+        if close || modal.should_close() {
+            self.shortcut_capture = None;
+        } else {
+            self.settings_edit = Some(draft);
+        }
+    }
+}
