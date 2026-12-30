@@ -1,0 +1,56 @@
+name: Feature request
+description: Suggest a new capability or improvement for iRacing Shot Planner.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing issues](https://github.com/Jordessey/iRacing-Shot-Planner/issues?q=is%3Aissue) first. If you find a match, add any new details there.
+        Reports are public. Remove telemetry passphrases, IP addresses and personal information from text and attachments.
+  - type: input
+    id: summary
+    attributes:
+      label: Feature summary
+      placeholder: example feature
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Which area would this improve?
+      options:
+        - Live telemetry
+        - Simulator
+        - Templates and formatting
+        - Game actions
+        - Desktop interface and accessibility
+        - Diagnostics
+        - Installation and updates
+        - Documentation
+        - Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe your use case and what makes it difficult today.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you like iRacing Shot Planner to behave?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What else have you considered or tried?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add examples, sketches or screenshots that help explain your idea.
