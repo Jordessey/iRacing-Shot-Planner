@@ -1,6 +1,8 @@
 mod dialogs;
 mod theme;
 mod timeline;
+#[cfg(windows)]
+mod updates;
 
 use eframe::egui::{self, Key, RichText};
 use iracing_shot_planner::{
@@ -128,6 +130,8 @@ pub struct Planner {
     confirmation: Option<&'static str>,
     close_after: bool,
     close_after_save: bool,
+    #[cfg(windows)]
+    update_panel: updates::UpdatePanel,
 }
 
 impl Planner {
@@ -170,6 +174,8 @@ impl Planner {
             confirmation: None,
             close_after: false,
             close_after_save: false,
+            #[cfg(windows)]
+            update_panel: updates::UpdatePanel::default(),
         };
         if demo {
             state.open_demo();
@@ -367,6 +373,14 @@ impl Planner {
                 if ui.button("Import legacy timeline…").clicked() {
                     self.file_action_or_error("import");
                     ui.close();
+                }
+                #[cfg(windows)]
+                {
+                    ui.separator();
+                    if ui.button("Updates…").clicked() {
+                        self.update_panel.open = true;
+                        ui.close();
+                    }
                 }
             });
             ui.separator();
@@ -583,6 +597,17 @@ impl eframe::App for Planner {
                 }
             });
 
+        #[cfg(windows)]
+        if self
+            .update_panel
+            .show(ctx, !self.status.running && self.status.recording.is_none())
+        {
+            if self.dirty || self.node_has_changes() {
+                self.confirmation = Some("close");
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         self.file_dialog(ctx);
         self.confirmation_dialog(ctx);
         if let Some(rect) = ctx.input(|input| input.viewport().inner_rect)

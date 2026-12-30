@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod ui;
+#[cfg(any(windows, test))]
+mod updates;
 
 use eframe::egui;
 use iracing_shot_planner::storage;
