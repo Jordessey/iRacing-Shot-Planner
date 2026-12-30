@@ -2,6 +2,10 @@
 
 Plan camera cuts and forward skips, preview them in iRacing, and record the sequence with the simulator or an external recorder. The Windows adapter connects to a replay already open in iRacing. The demo on Windows or Linux provides editable replay data and simulated capture.
 
+## Install on x64 Windows
+
+Download the Windows x64 setup executable and its SHA-256 file from the GitHub release. Run the installer, open a saved iRacing replay, and launch **iRacing Shot Planner** from the Start menu. The installer is unsigned and installs for the current user. Uninstall it from Windows Settings. Saved projects and preferences stay in the application data directory.
+
 ## Build and run
 
 Install Rust with [rustup](https://rustup.rs/). This repository pins Rust 1.92. On Windows, install Visual Studio Build Tools with the **Desktop development with C++** workload and a Windows SDK. Use a supported OpenGL driver. Linux development uses an X11 display and OpenGL, including Mesa software rendering.
@@ -37,6 +41,12 @@ On Windows, the default data directory is `%LOCALAPPDATA%/iRacing Shot Planner`.
 - **NVIDIA ShadowPlay.** Enable NVIDIA recording and set its recording toggle to Alt+F9. Start the NVIDIA overlay before using this mode. This adapter follows the original application's helper process and shortcut, which may differ in current NVIDIA software.
 
 Move to the start point and select **Record**. The iRacing adapter waits for the simulator to report capture active before starting playback. External recorder status reports that the shortcut was sent. With final-cut stopping enabled, the worker sends the final cut before it pauses and stops capture. Select **Stop capture only** to keep previewing.
+
+## Build an installer and draft a release
+
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.0`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.0 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
 
 ## Windows acceptance checks
 

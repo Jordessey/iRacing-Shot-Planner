@@ -1,0 +1,147 @@
+name: Windows x64 installer
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -C target-feature=+crt-static
+      INNO_VERSION: '7.1.1'
+      INNO_TAG: is-7_1_1
+      INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Verify package version
+        id: version
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($metadata.packages | Where-Object name -eq 'iracing-shot-planner').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Expected a numeric Cargo release version, found '$version'."
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME must match Cargo version v$version."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Test and compile the Windows x64 app
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add x86_64-pc-windows-msvc
+          cargo test --locked --target x86_64-pc-windows-msvc
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Install the pinned Inno Setup compiler
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "innosetup-$env:INNO_VERSION-x64.exe"
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $url = "https://github.com/jrsoftware/issrc/releases/download/$env:INNO_TAG/innosetup-$env:INNO_VERSION-x64.exe"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-FileHash -Path $installer -Algorithm SHA256).Hash -ine $env:INNO_SHA256) {
+            throw 'The Inno Setup download did not match its pinned SHA-256.'
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$compilerDir`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installing Inno Setup failed with code $($process.ExitCode)." }
+
+      - name: Build the installer and checksum
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $compiler = Join-Path $env:RUNNER_TEMP 'inno-setup\ISCC.exe'
+          & $compiler "/DAppVersion=$env:APP_VERSION" 'installer\shot-planner.iss'
+          $filename = "iracing-shot-planner-$env:APP_VERSION-windows-x64-setup.exe"
+          $hash = (Get-FileHash -Path "dist\$filename" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $filename" | Set-Content -Path "dist\$filename.sha256" -Encoding ascii
+
+      - name: Verify installation and removal
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $installer = "dist\iracing-shot-planner-$env:APP_VERSION-windows-x64-setup.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP 'shot-planner-smoke'
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installDir`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer returned $($process.ExitCode)." }
+
+          $installed = Join-Path $installDir 'iracing-shot-planner.exe'
+          $expected = 'target\x86_64-pc-windows-msvc\release\iracing-shot-planner.exe'
+          if ((Get-FileHash -Path $installed).Hash -ne (Get-FileHash -Path $expected).Hash) {
+            throw 'The installed executable did not match the compiled executable.'
+          }
+
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path $installed)) {
+            throw "Uninstall failed (exit $($process.ExitCode))."
+          }
+
+      - name: Upload Windows x64 installer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-x64-installer
+          path: |
+            dist/*.exe
+            dist/*.sha256
+          if-no-files-found: error
+
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      APP_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Download the tested installer
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-x64-installer
+          path: dist
+
+      - name: Verify the installer checksum
+        working-directory: dist
+        run: sha256sum --check "iracing-shot-planner-${APP_VERSION}-windows-x64-setup.exe.sha256"
+
+      - name: Attach assets to a draft GitHub release
+        run: |
+          set -euo pipefail
+          installer="dist/iracing-shot-planner-${APP_VERSION}-windows-x64-setup.exe"
+          if state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ "$state" != true ]]; then
+              echo "Release $GITHUB_REF_NAME is already published." >&2
+              exit 1
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag --draft --title "iRacing Shot Planner $GITHUB_REF_NAME" \
+              --notes "Unsigned installer for x64 Windows. Open a saved iRacing replay before launching Shot Planner."
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$installer" "$installer.sha256" --clobber
