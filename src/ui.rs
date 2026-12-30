@@ -86,7 +86,7 @@ struct NodeDraft {
     frame: Frame,
     enabled: bool,
     kind: NodeKind,
-    car: DriverFocus,
+    car: Option<DriverFocus>,
     target: Target,
 }
 
@@ -264,10 +264,14 @@ impl Planner {
     }
 
     fn replay_ready(&self) -> bool {
+        self.replay_snapshot().is_some()
+    }
+
+    fn replay_snapshot(&self) -> Option<&Snapshot> {
         self.status
             .snapshot
             .as_ref()
-            .is_some_and(|snap| snap.session.replay)
+            .filter(|snap| snap.session.replay)
     }
 
     fn current_camera(&self) -> Option<String> {
@@ -278,16 +282,6 @@ impl Planner {
             .find(|camera| Some(camera.number) == snap.camera)
             .or_else(|| snap.session.cameras.first())
             .map(|camera| camera.name.clone())
-    }
-
-    fn current_car(&self) -> Option<u16> {
-        let snap = self.status.snapshot.as_ref()?;
-        snap.session
-            .drivers
-            .iter()
-            .find(|driver| Some(driver.index) == snap.car)
-            .or_else(|| snap.session.drivers.first())
-            .map(|driver| driver.raw_number)
     }
 
     fn sync_preview(&mut self) {
@@ -397,6 +391,7 @@ impl Planner {
                 ui.label(RichText::new(&snap.session.name).color(MUTED));
             }
             if cfg!(windows)
+                && (self.status.demo || !self.replay_ready())
                 && ui
                     .themed_widget(
                         self.status.recording.is_none(),

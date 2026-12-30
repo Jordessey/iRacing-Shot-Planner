@@ -183,6 +183,11 @@ impl Planner {
         let Some(action) = self.confirmation else {
             return;
         };
+        let event_issue = self
+            .node
+            .as_ref()
+            .filter(|_| action == "close" && self.node_has_changes())
+            .and_then(|draft| self.node_issue(draft));
         let mut close = false;
         let response = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
             ui.set_width(350.0);
@@ -200,7 +205,7 @@ impl Planner {
                 } else {
                     "Save the current project before continuing to keep your edits."
                 });
-                if let Some(error) = &self.error {
+                if let Some(error) = event_issue.or(self.error.as_deref()) {
                     ui.colored_label(ERROR, error);
                 }
             }
@@ -223,7 +228,7 @@ impl Planner {
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
-                if action == "close" && primary(ui, "Save", true).clicked() {
+                if action == "close" && primary(ui, "Save", event_issue.is_none()).clicked() {
                     close = self.save_before_close(ctx);
                 }
             });

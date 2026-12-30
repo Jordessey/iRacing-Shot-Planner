@@ -193,10 +193,9 @@ impl WindowsReplay {
             .and_then(|value| Frame::try_from(value).ok())
             .ok_or("iRacing did not provide a valid replay frame")?;
         // The SDK reports frames remaining from the playhead to the tape end.
-        let remaining = field("ReplayFrameNumEnd")
+        let end = field("ReplayFrameNumEnd")
             .and_then(|value| Frame::try_from(value).ok())
-            .unwrap_or(0);
-        let end = frame.saturating_add(remaining).min(MAX_FRAME);
+            .map(|remaining| frame.saturating_add(remaining).min(MAX_FRAME));
         let mut active_drivers = 0;
         let mut positions = [0; 64];
         for (index, position) in positions.iter_mut().enumerate() {

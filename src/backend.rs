@@ -56,7 +56,7 @@ impl Speed {
 pub struct Snapshot {
     pub session: Arc<Session>,
     pub frame: Frame,
-    pub end: Frame,
+    pub end: Option<Frame>,
     pub speed: Speed,
     pub car: Option<usize>,
     pub camera: Option<u16>,
@@ -127,6 +127,7 @@ pub struct Demo {
 
 // Replay frame and affected driver index for the demo's two incidents.
 const DEMO_INCIDENTS: [(Frame, usize); 2] = [(1_080, 2), (2_760, 3)];
+const DEMO_END: Frame = 4_320;
 
 impl Default for Demo {
     fn default() -> Self {
@@ -165,7 +166,7 @@ impl Default for Demo {
                     cameras,
                 }),
                 frame: 0,
-                end: 4_320,
+                end: Some(DEMO_END),
                 speed: Speed::PAUSE,
                 car: Some(0),
                 camera: Some(1),
@@ -199,8 +200,8 @@ impl Replay for Demo {
             let advance = elapsed.as_secs_f64() * f64::from(REPLAY_FPS) * rate + self.fraction;
             self.fraction = advance.fract();
             let frame = i64::from(self.snapshot.frame) + advance.trunc() as i64;
-            self.snapshot.frame = frame.clamp(0, i64::from(self.snapshot.end)) as Frame;
-            if frame < 0 || frame >= i64::from(self.snapshot.end) {
+            self.snapshot.frame = frame.clamp(0, i64::from(DEMO_END)) as Frame;
+            if frame < 0 || frame >= i64::from(DEMO_END) {
                 self.snapshot.speed = Speed::PAUSE;
             }
         }
@@ -214,7 +215,7 @@ impl Replay for Demo {
                 self.fraction = 0.0;
             }
             Command::Seek(frame) => {
-                self.snapshot.frame = (*frame).min(self.snapshot.end);
+                self.snapshot.frame = (*frame).min(DEMO_END);
                 self.fraction = 0.0;
             }
             Command::Search(search) => {

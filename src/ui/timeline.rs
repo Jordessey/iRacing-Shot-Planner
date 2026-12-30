@@ -1,7 +1,7 @@
 use super::*;
 use eframe::egui::Color32;
 use iracing_shot_planner::domain::{
-    MAX_FIXED_CAMERA_INTERVAL, MAX_RANDOM_CAMERA_INTERVAL, MIN_CAMERA_INTERVAL,
+    MAX_FIXED_CAMERA_INTERVAL, MAX_RANDOM_CAMERA_INTERVAL, MIN_CAMERA_INTERVAL, REPLAY_FPS,
 };
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -94,7 +94,7 @@ impl Planner {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = COMPACT_GAP;
             let frame = self.frame();
-            let end = snap.map_or(MAX_FRAME, |snap| snap.end);
+            let end = snap.and_then(|snap| snap.end);
             if media_button(ui, MediaIcon::Boundary(false), "First frame", false).clicked() {
                 self.seek(0);
             }
@@ -134,9 +134,17 @@ impl Planner {
                 }));
             }
             if media_button(ui, MediaIcon::Step(true), "Next frame", false).clicked() {
-                self.seek(frame.saturating_add(1).min(end));
+                self.seek(frame.saturating_add(1).min(end.unwrap_or(MAX_FRAME)));
             }
-            if media_button(ui, MediaIcon::Boundary(true), "Last frame", false).clicked() {
+            let last = ui
+                .themed_section(end.is_some(), |ui| {
+                    media_button(ui, MediaIcon::Boundary(true), "Last frame", false)
+                        .on_disabled_hover_text("The replay end is not available yet.")
+                })
+                .inner;
+            if last.clicked()
+                && let Some(end) = end
+            {
                 self.seek(end);
             }
             ui.themed_section(snap.is_some_and(|snap| snap.native_available), |ui| {
@@ -268,9 +276,11 @@ impl Planner {
                 can_record,
                 accent_button("Run with Recording", RECORD, can_record && ui.is_enabled()),
             )
-            .on_disabled_hover_text(
-                "Open a saved replay, select a recorder, and pause before starting.",
-            )
+            .on_disabled_hover_text(if recorder_configured {
+                "Open a saved replay and pause playback before starting a recording."
+            } else {
+                "No recorder is selected. Choose one in Settings → Recording integration."
+            })
             .clicked()
         {
             self.run_sequence(true);
@@ -346,21 +356,32 @@ impl Planner {
     }
 
     fn ruler(&mut self, ui: &mut egui::Ui, snap: Option<&Snapshot>) {
-        let end = snap
-            .map_or(0, |snap| snap.end)
-            .max(self.project.nodes.last_key_value().map_or(0, |(&f, _)| f))
-            .max(1);
+        let replay = ruler_range(snap);
+        let sense = if replay.is_some() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), sense);
         let painter = ui.painter_at(rect);
         let track = rect.shrink2(egui::vec2(4.0, 4.0));
-        let span = track.width();
-        let x = |frame: Frame| track.left() + span * (frame.min(end) as f32 / end as f32);
         painter.rect_filled(track, RADIUS, BACKGROUND);
         let y = track.center().y + 2.0;
         painter.hline(track.x_range(), y, egui::Stroke::new(1.0, BORDER));
-        let divisions = if span > 700.0 { 8 } else { 4 };
-        for index in 0..=divisions {
+        let Some((playhead, replay_end)) = replay else {
+            return;
+        };
+        let end = replay_end.max(self.project.nodes.last_key_value().map_or(0, |(&f, _)| f));
+        let span = track.width();
+        let x = |frame: Frame| track.left() + span * (frame.min(end) as f32 / end as f32);
+        let font = egui::FontId::monospace(SMALL);
+        let label_width = painter
+            .layout_no_wrap(time_code(end), font.clone(), MUTED)
+            .size()
+            .x;
+        let divisions = ruler_divisions(span, label_width);
+        for index in (0..=divisions).filter(|_| divisions != 0) {
             let frame = (u64::from(end) * index / divisions) as Frame;
             let px = x(frame);
             painter.line_segment(
@@ -378,7 +399,7 @@ impl Planner {
                 egui::pos2(px, y + 6.0),
                 align,
                 time_code(frame),
-                egui::FontId::monospace(SMALL),
+                font.clone(),
                 MUTED,
             );
         }
@@ -449,24 +470,20 @@ impl Planner {
                 });
             }
         }
-        if let Some(snap) = snap {
-            let cursor = x(snap.frame);
-            painter.line_segment(
-                [
-                    egui::pos2(cursor, track.top() + 3.0),
-                    egui::pos2(cursor, y + 3.0),
-                ],
-                FOCUS_OUTLINE,
-            );
-            if snap.session.replay
-                && response.clicked()
-                && let Some(point) = response.interact_pointer_pos()
-            {
-                self.seek(
-                    (((point.x - track.left()) / span).clamp(0.0, 1.0) * end as f32).round()
-                        as Frame,
-                );
-            }
+        let cursor = x(playhead);
+        painter.line_segment(
+            [
+                egui::pos2(cursor, track.top() + 3.0),
+                egui::pos2(cursor, y + 3.0),
+            ],
+            FOCUS_OUTLINE,
+        );
+        if response.clicked()
+            && let Some(point) = response.interact_pointer_pos()
+        {
+            let fraction = f64::from(((point.x - track.left()) / span).clamp(0.0, 1.0));
+            let frame = (fraction * f64::from(end)).round() as Frame;
+            self.seek(frame.min(replay_end));
         }
     }
 
@@ -519,7 +536,7 @@ impl Planner {
         let mut added = false;
         ui.horizontal_wrapped(|ui| {
             let edit = !self.status.running;
-            ui.themed_section(edit, |ui| {
+            ui.themed_section(edit && !self.status.waiting, |ui| {
                 let button = accent_button("+ Add action", ACCENT, ui.is_enabled());
                 egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
                     for kind in [
@@ -567,7 +584,13 @@ impl Planner {
                     return ui
                         .vertical_centered(|ui| {
                             ui.heading("No events yet");
-                            if primary(ui, "Add camera cut", !self.status.running).clicked() {
+                            if primary(
+                                ui,
+                                "Add camera cut",
+                                !self.status.running && !self.status.waiting,
+                            )
+                            .clicked()
+                            {
                                 self.new_node(NodeKind::Cut);
                                 return true;
                             }
@@ -613,7 +636,8 @@ impl Planner {
                             let active = self.status.active_node == Some(frame);
                             let invalid = match &node.event {
                                 Event::Cut { car, target } => {
-                                    self.cut_issue(*car, target).is_some()
+                                    self.driver_issue(Some(*car), true).is_some()
+                                        || self.camera_issue(target, true).is_some()
                                 }
                                 Event::Skip => self.project.skip_destination(frame).is_none(),
                                 _ => false,
@@ -682,21 +706,42 @@ impl Planner {
             .inner
     }
 
-    fn cut_issue(&self, car: DriverFocus, target: &Target) -> Option<&'static str> {
-        let snap = self
-            .status
-            .snapshot
-            .as_ref()
-            .filter(|snap| snap.session.replay)?;
-        if let DriverFocus::Car(number) = car
+    fn driver_issue(&self, car: Option<DriverFocus>, check_replay: bool) -> Option<&'static str> {
+        let Some(car) = car else {
+            return Some("Choose a driver or focus mode.");
+        };
+        let DriverFocus::Car(number) = car else {
+            return None;
+        };
+        if number > i16::MAX as u16 {
+            return Some("Enter a supported car number.");
+        }
+        if check_replay
+            && let Some(snap) = self.replay_snapshot()
             && !snap
                 .session
                 .drivers
                 .iter()
                 .any(|driver| driver.raw_number == number)
         {
-            return Some("Driver unavailable in this replay");
+            return Some("This driver is unavailable in the replay.");
         }
+        None
+    }
+
+    fn camera_issue(&self, target: &Target, check_replay: bool) -> Option<&'static str> {
+        if target.label().trim().is_empty() {
+            return Some("Choose a camera or an existing group.");
+        }
+        if let Target::Group(name) = target
+            && !self.project.groups.contains_key(name)
+        {
+            return Some("Choose an existing camera group.");
+        }
+        if !check_replay {
+            return None;
+        }
+        let snap = self.replay_snapshot()?;
         let missing = |name: &str| {
             !snap
                 .session
@@ -705,29 +750,46 @@ impl Planner {
                 .any(|camera| camera.name == name)
         };
         match target {
-            Target::Camera(name) if missing(name) => Some("Camera unavailable in this replay"),
+            Target::Camera(name) if missing(name) => {
+                Some("This camera is unavailable in the replay.")
+            }
             Target::Group(name)
                 if self
                     .project
                     .groups
                     .get(name)
-                    .is_none_or(|group| group.cameras.iter().any(|name| missing(name))) =>
+                    .is_some_and(|group| group.cameras.iter().any(|name| missing(name))) =>
             {
-                Some("Camera group contains an unavailable camera")
+                Some("This group contains a camera that is unavailable in the replay.")
             }
             _ => None,
         }
     }
 
+    fn frame_issue(&self, draft: &NodeDraft) -> Option<&'static str> {
+        if draft.frame > MAX_FRAME {
+            Some("Enter a frame within the supported range.")
+        } else if draft.source != Some(draft.frame) && self.project.nodes.contains_key(&draft.frame)
+        {
+            Some("Frame already used. Choose another frame.")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn node_issue(&self, draft: &NodeDraft) -> Option<&'static str> {
+        self.frame_issue(draft).or_else(|| {
+            if draft.kind != NodeKind::Cut {
+                return None;
+            }
+            let check_replay = draft.enabled || draft.source.is_none();
+            self.driver_issue(draft.car, check_replay)
+                .or_else(|| self.camera_issue(&draft.target, check_replay))
+        })
+    }
+
     fn new_node(&mut self, kind: NodeKind) {
-        self.node = Some(NodeDraft {
-            source: None,
-            frame: self.frame(),
-            kind,
-            enabled: true,
-            car: DriverFocus::Car(self.current_car().unwrap_or(0)),
-            target: Target::Camera(self.current_camera().unwrap_or_default()),
-        });
+        self.node = Some(new_draft(kind, self.replay_snapshot()));
     }
 
     fn select_node(&mut self, frame: Frame) {
@@ -806,12 +868,24 @@ impl Planner {
                         .range(0..=MAX_FRAME)
                         .prefix("Frame "),
                 );
-                if ui.button("Use playhead").clicked() {
+                if ui
+                    .themed_widget(
+                        self.replay_ready() && !self.status.waiting,
+                        egui::Button::new("Use playhead"),
+                    )
+                    .clicked()
+                {
                     draft.frame = self.frame();
                 }
             });
+            let frame_issue = self.frame_issue(&draft);
+            if let Some(issue) = frame_issue {
+                ui.colored_label(ERROR, issue);
+            }
             ui.checkbox(&mut draft.enabled, "Enabled");
-            if draft.kind == NodeKind::Jump {
+            let cut_valid = if draft.kind == NodeKind::Cut {
+                self.cut_picker(ui, &mut draft)
+            } else if draft.kind == NodeKind::Jump {
                 let label = self.project.skip_destination(draft.frame).map_or_else(
                     || {
                         "Add a later enabled camera or recording action to activate this jump."
@@ -820,21 +894,11 @@ impl Planner {
                     |end| format!("Destination: frame {end}"),
                 );
                 ui.colored_label(MUTED, label);
-            } else if draft.kind == NodeKind::Cut {
-                self.cut_picker(ui, &mut draft);
+                true
             } else {
                 ui.colored_label(MUTED, "This action runs in Run with recording mode.");
-            }
-            if draft.kind == NodeKind::Cut
-                && let Some(issue) = self.cut_issue(draft.car, &draft.target)
-            {
-                ui.colored_label(WARN, issue);
-            }
-            let duplicate =
-                draft.source != Some(draft.frame) && self.project.nodes.contains_key(&draft.frame);
-            if duplicate {
-                ui.colored_label(ERROR, "Frame already used. Choose another frame.");
-            }
+                true
+            };
             let changed = draft
                 .source
                 .and_then(|frame| {
@@ -854,7 +918,9 @@ impl Planner {
                 } else {
                     "Add event"
                 };
-                if primary(ui, label, !duplicate && changed).clicked() && self.save_node(&draft) {
+                if primary(ui, label, frame_issue.is_none() && cut_valid && changed).clicked()
+                    && self.save_node(&draft)
+                {
                     draft.source = Some(draft.frame);
                 }
                 if let Some(frame) = draft.source {
@@ -883,39 +949,43 @@ impl Planner {
         }
     }
 
-    fn cut_picker(&self, ui: &mut egui::Ui, draft: &mut NodeDraft) {
+    fn cut_picker(&self, ui: &mut egui::Ui, draft: &mut NodeDraft) -> bool {
         ui.label("Driver / focus");
-        let snap = self.status.snapshot.as_ref();
+        let snap = self.replay_snapshot();
+        let check_replay = draft.enabled || draft.source.is_none();
         let fixed_number = match draft.car {
-            DriverFocus::Car(number) => number,
-            _ => self.current_car().unwrap_or(0),
+            Some(DriverFocus::Car(number)) => number,
+            _ => 0,
         };
         egui::ComboBox::from_id_salt("cut car")
             .width(ui.available_width().min(340.0))
-            .selected_text(driver_label(snap, draft.car))
+            .selected_text(draft.car.map_or_else(
+                || "Choose driver or focus".into(),
+                |car| driver_label(snap, car),
+            ))
             .show_ui(ui, |ui| {
                 for focus in DriverFocus::DYNAMIC {
-                    ui.selectable_value(&mut draft.car, focus, focus.label());
+                    ui.selectable_value(&mut draft.car, Some(focus), focus.label());
                 }
                 ui.separator();
                 if let Some(snap) = snap {
                     for driver in sorted_drivers(snap, &self.settings) {
                         ui.selectable_value(
                             &mut draft.car,
-                            DriverFocus::Car(driver.raw_number),
+                            Some(DriverFocus::Car(driver.raw_number)),
                             format!("#{}  {}", driver.number, driver.name),
                         );
                     }
                 } else {
                     ui.selectable_value(
                         &mut draft.car,
-                        DriverFocus::Car(fixed_number),
+                        Some(DriverFocus::Car(fixed_number)),
                         "Car number",
                     );
                 }
             });
         if snap.is_none()
-            && let DriverFocus::Car(number) = &mut draft.car
+            && let Some(DriverFocus::Car(number)) = &mut draft.car
         {
             ui.add(
                 egui::DragValue::new(number)
@@ -923,8 +993,12 @@ impl Planner {
                     .prefix("Car "),
             );
         }
+        let driver_issue = self.driver_issue(draft.car, check_replay);
+        if let Some(issue) = driver_issue {
+            ui.colored_label(ERROR, issue);
+        }
         ui.label("Camera or group");
-        if let Some(snap) = &self.status.snapshot {
+        if let Some(snap) = snap {
             egui::ComboBox::from_id_salt("cut camera")
                 .width(ui.available_width().min(340.0))
                 .selected_text(if draft.target.label().is_empty() {
@@ -982,11 +1056,15 @@ impl Planner {
                 }
             }
         }
+        let camera_issue = self.camera_issue(&draft.target, check_replay);
+        if let Some(issue) = camera_issue {
+            ui.colored_label(ERROR, issue);
+        }
+        driver_issue.is_none() && camera_issue.is_none()
     }
 
     pub(super) fn save_node(&mut self, draft: &NodeDraft) -> bool {
-        if draft.source != Some(draft.frame) && self.project.nodes.contains_key(&draft.frame) {
-            self.error = Some(format!("Frame {} already has an event", draft.frame));
+        if self.node_issue(draft).is_some() {
             return false;
         }
         let event = match draft.kind {
@@ -994,14 +1072,11 @@ impl Planner {
             NodeKind::StartRecording => Event::StartRecording,
             NodeKind::StopRecording => Event::StopRecording,
             NodeKind::Cut => {
-                if draft.target.label().trim().is_empty()
-                    || matches!(&draft.target, Target::Group(group) if !self.project.groups.contains_key(group))
-                {
-                    self.error = Some("Choose a camera or an existing group".into());
+                let Some(car) = draft.car else {
                     return false;
-                }
+                };
                 Event::Cut {
-                    car: draft.car,
+                    car,
                     target: draft.target.clone(),
                 }
             }
@@ -1221,33 +1296,38 @@ impl Planner {
                     std::mem::swap(&mut draft.interval, &mut draft.other_interval);
                 }
             });
-            ui.horizontal_wrapped(|ui| match &mut draft.interval {
-                Interval::Fixed { seconds } => {
-                    ui.label("Wait");
-                    ui.add(
-                        egui::DragValue::new(seconds)
-                            .range(MIN_CAMERA_INTERVAL..=MAX_FIXED_CAMERA_INTERVAL)
-                            .suffix(" s"),
-                    );
-                }
-                Interval::Random {
-                    min_seconds,
-                    max_seconds,
-                } => {
-                    ui.label("Minimum wait");
-                    ui.add(
-                        egui::DragValue::new(min_seconds)
-                            .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL)
-                            .suffix(" s"),
-                    );
-                    ui.label("Maximum wait");
-                    ui.add(
-                        egui::DragValue::new(max_seconds)
-                            .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL)
-                            .suffix(" s"),
-                    );
-                }
-            });
+            egui::Grid::new("rotation wait times")
+                .spacing(egui::vec2(GAP, COMPACT_GAP))
+                .show(ui, |ui| match &mut draft.interval {
+                    Interval::Fixed { seconds } => {
+                        ui.label("Wait");
+                        ui.add(
+                            egui::DragValue::new(seconds)
+                                .range(MIN_CAMERA_INTERVAL..=MAX_FIXED_CAMERA_INTERVAL)
+                                .suffix(" s"),
+                        );
+                        ui.end_row();
+                    }
+                    Interval::Random {
+                        min_seconds,
+                        max_seconds,
+                    } => {
+                        ui.label("Minimum wait");
+                        ui.add(
+                            egui::DragValue::new(min_seconds)
+                                .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL)
+                                .suffix(" s"),
+                        );
+                        ui.end_row();
+                        ui.label("Maximum wait");
+                        ui.add(
+                            egui::DragValue::new(max_seconds)
+                                .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL)
+                                .suffix(" s"),
+                        );
+                        ui.end_row();
+                    }
+                });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Camera order");
                 ui.radio_value(&mut draft.order, CameraOrder::Sequential, "Sequential");
@@ -1344,6 +1424,96 @@ fn sorted_drivers<'a>(
     drivers
 }
 
+fn ruler_range(snap: Option<&Snapshot>) -> Option<(Frame, Frame)> {
+    let snap = snap.filter(|snap| snap.session.replay)?;
+    let end = snap.end.filter(|&end| end >= REPLAY_FPS)?;
+    Some((snap.frame, end))
+}
+
+fn ruler_divisions(span: f32, label_width: f32) -> u64 {
+    if span < label_width * 2.0 + GAP {
+        return 0;
+    }
+    // The end labels extend inward, so their neighbors need more than one label width.
+    (span / (label_width * 1.5 + GAP)).floor().clamp(1.0, 8.0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iracing_shot_planner::backend::{Demo, Replay};
+    use std::time::Instant;
+
+    #[test]
+    fn new_cut_takes_frame_driver_and_camera_from_the_same_snapshot() {
+        let mut replay = Demo::default();
+        replay.send(&Command::Seek(553)).unwrap();
+        replay
+            .send(&Command::Cut {
+                car: DriverFocus::Car(27),
+                camera: "Chase".into(),
+            })
+            .unwrap();
+        let mut snap = replay.poll(Instant::now()).unwrap().unwrap();
+        let draft = new_draft(NodeKind::Cut, Some(&snap));
+        assert_eq!(draft.frame, 553);
+        assert_eq!(draft.car, Some(DriverFocus::Car(27)));
+        assert_eq!(draft.target, Target::Camera("Chase".into()));
+
+        snap.car = None;
+        assert_eq!(new_draft(NodeKind::Cut, Some(&snap)).car, None);
+        assert_eq!(new_draft(NodeKind::Cut, None).car, None);
+    }
+
+    #[test]
+    fn ruler_requires_a_known_replay_length_and_fits_the_labels() {
+        let mut snap = Demo::default().poll(Instant::now()).unwrap().unwrap();
+        assert!(ruler_range(Some(&snap)).is_some());
+        for length in [None, Some(0), Some(REPLAY_FPS - 1)] {
+            snap.end = length;
+            assert_eq!(ruler_range(Some(&snap)), None);
+        }
+        assert_eq!(ruler_range(None), None);
+
+        let label = 80.0;
+        assert_eq!(ruler_divisions(120.0, label), 0);
+        let compact = ruler_divisions(500.0, label);
+        let wide = ruler_divisions(1000.0, label);
+        assert!(compact < wide);
+        for (span, divisions) in [(500.0, compact), (1000.0, wide)] {
+            assert!(span / divisions as f32 >= label * 1.5 + GAP);
+        }
+    }
+}
+
+fn new_draft(kind: NodeKind, snap: Option<&Snapshot>) -> NodeDraft {
+    let cut = snap.filter(|_| kind == NodeKind::Cut);
+    let car = cut
+        .and_then(|snap| {
+            snap.session
+                .drivers
+                .iter()
+                .find(|driver| Some(driver.index) == snap.car)
+        })
+        .map(|driver| DriverFocus::Car(driver.raw_number));
+    let camera = cut
+        .and_then(|snap| {
+            snap.session
+                .cameras
+                .iter()
+                .find(|camera| Some(camera.number) == snap.camera)
+        })
+        .map_or_else(String::new, |camera| camera.name.clone());
+    NodeDraft {
+        source: None,
+        frame: snap.map_or(0, |snap| snap.frame),
+        kind,
+        enabled: true,
+        car,
+        target: Target::Camera(camera),
+    }
+}
+
 fn node_kind(event: &Event) -> NodeKind {
     match event {
         Event::Cut { .. } => NodeKind::Cut,
@@ -1355,8 +1525,8 @@ fn node_kind(event: &Event) -> NodeKind {
 
 fn saved_draft(frame: Frame, node: &Node) -> NodeDraft {
     let (car, target) = match &node.event {
-        Event::Cut { car, target } => (*car, target.clone()),
-        _ => (DriverFocus::Car(0), Target::Camera(String::new())),
+        Event::Cut { car, target } => (Some(*car), target.clone()),
+        _ => (None, Target::Camera(String::new())),
     };
     NodeDraft {
         source: Some(frame),
