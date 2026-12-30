@@ -1,7 +1,9 @@
 use iracing_shot_planner::{
     backend::{Command, Speed},
-    domain::{Event, Group, Interval, Node, Project, Recorder, Settings, Shortcut, Target},
-    engine::Engine,
+    domain::{
+        CameraOrder, Event, Group, Interval, Node, Project, Recorder, Settings, Shortcut, Target,
+    },
+    engine::{Effect, Engine},
     storage,
     worker::{Intent, Status, Worker},
 };
@@ -20,11 +22,11 @@ fn cut(camera: &str) -> Node {
     }
 }
 
-fn command(camera: &str) -> Command {
-    Command::Cut {
+fn command(camera: &str) -> Effect {
+    Effect::Replay(Command::Cut {
         car: 12,
         camera: camera.into(),
-    }
+    })
 }
 
 fn group_project(interval: Interval) -> Project {
@@ -34,6 +36,7 @@ fn group_project(interval: Interval) -> Project {
         Group {
             cameras: ["Trackside", "Chase", "Cockpit"].map(str::to_owned).into(),
             interval,
+            order: CameraOrder::Sequential,
         },
     );
     project.nodes.insert(
@@ -63,23 +66,10 @@ fn sorted_cuts_run_once_even_when_a_telemetry_sample_is_missed() {
         },
     );
     let mut engine = Engine::new(project, 0, 42).unwrap();
-    assert!(
-        engine
-            .tick(9, Speed::PLAY, now)
-            .unwrap()
-            .commands
-            .is_empty()
-    );
+    assert!(engine.tick(9, Speed::PLAY, now).unwrap().is_empty());
     let step = engine.tick(35, Speed::PLAY, now).unwrap();
-    assert_eq!(step.commands, [command("Chase"), command("Trackside")]);
-    assert!(step.final_cut);
-    assert!(
-        engine
-            .tick(35, Speed::PLAY, now)
-            .unwrap()
-            .commands
-            .is_empty()
-    );
+    assert_eq!(step, [command("Chase"), command("Trackside")]);
+    assert!(engine.tick(35, Speed::PLAY, now).unwrap().is_empty());
     assert!(engine.tick(34, Speed::PLAY, now).is_err());
 }
 
@@ -106,15 +96,14 @@ fn skip_waits_for_paused_telemetry_at_destination_and_detects_timeout() {
     assert_eq!(project.skip_destination(110), None);
     let mut engine = Engine::new(project.clone(), 20, 42).unwrap();
     assert_eq!(
-        engine.tick(26, Speed::PLAY, now).unwrap().commands,
-        [Command::Speed(Speed::PAUSE), Command::Seek(90)]
+        engine.tick(26, Speed::PLAY, now).unwrap(),
+        [Command::Speed(Speed::PAUSE), Command::Seek(90)].map(Effect::Replay)
     );
     for (frame, speed) in [(26, Speed::PAUSE), (90, Speed::PLAY), (89, Speed::PAUSE)] {
         assert!(
             engine
                 .tick(frame, speed, now + Duration::from_secs(1))
                 .unwrap()
-                .commands
                 .is_empty()
         );
     }
@@ -122,16 +111,17 @@ fn skip_waits_for_paused_telemetry_at_destination_and_detects_timeout() {
         .tick(90, Speed::PAUSE, now + Duration::from_secs(2))
         .unwrap();
     assert_eq!(
-        result.commands,
-        [command("Chase"), Command::Speed(Speed::PLAY)]
+        result,
+        [
+            command("Chase"),
+            Effect::Replay(Command::Speed(Speed::PLAY))
+        ]
     );
-    assert!(result.final_cut);
     assert!(!engine.waiting_for_seek());
     assert!(
         engine
             .tick(110, Speed::PLAY, now + Duration::from_secs(3))
             .unwrap()
-            .commands
             .is_empty()
     );
 
@@ -158,11 +148,11 @@ fn starting_inside_timeline_restores_shot_without_replaying_past_skip() {
     project.nodes.insert(30, cut("Cockpit"));
     let mut engine = Engine::new(project, 25, 42).unwrap();
     assert_eq!(
-        engine.tick(25, Speed::PLAY, now).unwrap().commands,
+        engine.tick(25, Speed::PLAY, now).unwrap(),
         [command("Chase")]
     );
     assert_eq!(
-        engine.tick(30, Speed::PLAY, now).unwrap().commands,
+        engine.tick(30, Speed::PLAY, now).unwrap(),
         [command("Cockpit")]
     );
 }
@@ -181,7 +171,7 @@ fn fixed_rotation_wraps_and_a_timeline_cut_wins_at_the_same_frame() {
         (720, "Helicopter"),
     ] {
         assert_eq!(
-            engine.tick(frame, Speed::PLAY, now).unwrap().commands,
+            engine.tick(frame, Speed::PLAY, now).unwrap(),
             [command(expected)]
         );
     }
@@ -201,17 +191,16 @@ fn random_rotation_uses_replay_time_and_resamples_between_three_and_six_seconds(
             engine
                 .tick(frame, Speed::PAUSE, now + Duration::from_secs(120))
                 .unwrap()
-                .commands
                 .is_empty()
         );
         let step = engine
             .tick(frame, Speed::PLAY, now + Duration::from_secs(120))
             .unwrap();
-        if !step.commands.is_empty() {
+        if !step.is_empty() {
             let delay = frame - previous;
             assert!((180..=360).contains(&delay));
             delays.push(delay);
-            assert_eq!(step.commands, [command(expected[delays.len() % 3])]);
+            assert_eq!(step, [command(expected[delays.len() % 3])]);
             previous = frame;
         }
     }
@@ -228,7 +217,7 @@ fn long_timeline_processes_each_due_frame_without_reapplying_shots() {
     }
     let mut engine = Engine::new(project, 0, 42).unwrap();
     let sent = (0..360_000)
-        .map(|frame| engine.tick(frame, Speed::PLAY, now).unwrap().commands.len())
+        .map(|frame| engine.tick(frame, Speed::PLAY, now).unwrap().len())
         .sum::<usize>();
     assert_eq!(sent, 6000);
 }
@@ -264,8 +253,8 @@ fn project_and_hotkeys_round_trip_and_invalid_updates_keep_prior_saves() {
     let path = dir.path().join("settings.json");
     storage::save_settings(&path, &settings).unwrap();
     let restored = storage::load_settings(&path).unwrap();
-    assert_eq!(restored.recording_shortcut(true).unwrap(), key);
-    assert_eq!(restored.recording_shortcut(false).unwrap(), key);
+    assert_eq!(restored.recording_shortcut(true).unwrap(), &key);
+    assert_eq!(restored.recording_shortcut(false).unwrap(), &key);
     assert_eq!(key.virtual_key().unwrap(), 0x7b);
     let invalid = Settings {
         start: Some(Shortcut {
@@ -339,7 +328,9 @@ fn worker_previews_skips_cuts_records_and_restores_simulator_ui() {
             event: Event::Skip,
         },
     );
+    project.nodes.insert(21, action(Event::StartRecording));
     project.nodes.insert(300, cut("Cockpit"));
+    project.nodes.insert(320, action(Event::StopRecording));
     let settings = Settings {
         recorder: Recorder::InSim,
         ..Settings::default()
@@ -358,13 +349,20 @@ fn worker_previews_skips_cuts_records_and_restores_simulator_ui() {
             .is_some_and(|s| s.native_active && s.camera_state == Some(8))
     });
     let after = wait(&worker, |status| {
-        status.snapshot.as_ref().is_some_and(|s| {
-            s.frame >= 300
-                && s.speed == Speed::PAUSE
-                && !s.native_active
-                && s.camera_state == Some(0)
-        }) && !status.running
+        status
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.frame > 320 && s.speed == Speed::PLAY && !s.native_active)
+            && status.running
             && status.recording.is_none()
+    });
+    worker.send(Intent::Stop).unwrap();
+    wait(&worker, |status| {
+        !status.running
+            && status
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.camera_state == Some(0))
     });
     let snap = after.snapshot.unwrap();
     assert_eq!((snap.car, snap.camera), (Some(0), Some(3)));
@@ -389,9 +387,11 @@ fn worker_reports_invalid_recording_and_recovers_without_starting_transport() {
         recorder: Recorder::Obs,
         ..Settings::default()
     };
+    let mut project = Project::demo();
+    project.nodes.insert(1, action(Event::StartRecording));
     worker
         .send(Intent::Start {
-            project: Project::demo(),
+            project,
             settings,
             record: true,
         })
@@ -403,4 +403,164 @@ fn worker_reports_invalid_recording_and_recovers_without_starting_transport() {
     wait(&worker, |status| {
         !status.running && status.recording.is_none()
     });
+}
+
+fn action(event: Event) -> Node {
+    Node {
+        enabled: true,
+        event,
+    }
+}
+
+#[test]
+fn jump_lands_on_recording_action_and_keeps_effect_order() {
+    let mut project = Project::default();
+    project.nodes.insert(4, action(Event::Skip));
+    project.nodes.insert(40, action(Event::StartRecording));
+    project.nodes.insert(46, cut("Chase"));
+    project.nodes.insert(47, action(Event::StopRecording));
+    assert_eq!(project.skip_destination(4), Some(40));
+    let now = Instant::now();
+    let mut engine = Engine::new(project, 0, 0).unwrap();
+    assert_eq!(
+        engine.tick(4, Speed::PLAY, now).unwrap(),
+        [Command::Speed(Speed::PAUSE), Command::Seek(40)].map(Effect::Replay)
+    );
+    assert_eq!(
+        engine.tick(40, Speed::PAUSE, now).unwrap(),
+        [
+            Effect::Recording(true),
+            Effect::Replay(Command::Speed(Speed::PLAY))
+        ]
+    );
+    assert_eq!(
+        engine.tick(48, Speed::PLAY, now).unwrap(),
+        [command("Chase"), Effect::Recording(false)]
+    );
+}
+
+#[test]
+fn random_camera_order_uses_fixed_interval_without_immediate_repeats() {
+    let mut project = group_project(Interval::Fixed { seconds: 3 });
+    let group = project.groups.get_mut("rotation").unwrap();
+    group.order = CameraOrder::Random;
+    group.cameras.push("Helicopter".into());
+    let seq = group.cameras.clone();
+    let mut engine = Engine::new(project, 0, 42).unwrap();
+    let now = Instant::now();
+    let mut previous = None;
+    let mut members = std::collections::BTreeSet::new();
+    for index in 0..30 {
+        let effects = engine.tick(index * 180, Speed::PLAY, now).unwrap();
+        let [Effect::Replay(Command::Cut { camera, .. })] = effects.as_slice() else {
+            panic!("Expected one camera change, got {effects:?}");
+        };
+        assert!(seq.contains(camera));
+        assert_ne!(previous.as_ref(), Some(camera));
+        members.insert(camera.clone());
+        previous = Some(camera.clone());
+    }
+    assert_eq!(members.len(), 4);
+}
+
+#[test]
+fn one_group_cycles_all_four_cameras_when_replay_transport_starts() {
+    let worker = Worker::spawn(true).unwrap();
+    wait(&worker, |status| status.snapshot.is_some());
+    let mut project = group_project(Interval::Fixed { seconds: 3 });
+    project
+        .groups
+        .get_mut("rotation")
+        .unwrap()
+        .cameras
+        .push("Helicopter".into());
+    project.nodes.insert(1, action(Event::StartRecording));
+    worker
+        .send(Intent::SetPreview {
+            project,
+            settings: Settings::default(),
+        })
+        .unwrap();
+    worker
+        .send(Intent::Transport(Command::Speed(Speed {
+            value: 8,
+            slow: false,
+        })))
+        .unwrap();
+    for camera in [1, 2, 3, 4, 1] {
+        wait(&worker, |status| {
+            status.running
+                && status
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snap| snap.camera == Some(camera))
+        });
+        assert!(
+            worker.status().recording.is_none(),
+            "Preview must ignore capture actions"
+        );
+    }
+}
+
+#[test]
+fn shadowplay_f22_binding_survives_saving_and_stays_separate_from_obs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut settings = Settings {
+        recorder: Recorder::ShadowPlay,
+        ..Settings::default()
+    };
+    let (start, stop) = settings.shortcut_bindings().unwrap();
+    let binding = Shortcut {
+        ctrl: false,
+        shift: false,
+        alt: false,
+        win: false,
+        key: "F22".into(),
+    };
+    *start = Some(binding.clone());
+    *stop = Some(binding);
+    storage::save_settings(&path, &settings).unwrap();
+    let mut restored = storage::load_settings(&path).unwrap();
+    assert_eq!(
+        restored
+            .recording_shortcut(true)
+            .unwrap()
+            .virtual_key()
+            .unwrap(),
+        0x85
+    );
+    assert_eq!(restored.recording_shortcut(false).unwrap().label(), "F22");
+    restored.recorder = Recorder::Obs;
+    assert_eq!(
+        restored.recording_shortcut(true).unwrap().label(),
+        "Ctrl+Shift+R"
+    );
+}
+
+#[test]
+fn v010_project_without_camera_order_and_old_settings_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_path = dir.path().join("v010.shotplan.json");
+    let mut old = serde_json::to_value(Project::demo()).unwrap();
+    let groups = old["groups"].as_object_mut().unwrap();
+    for group in groups.values_mut() {
+        group.as_object_mut().unwrap().remove("order");
+    }
+    fs::write(&project_path, old.to_string()).unwrap();
+    let project = storage::load_project(&project_path).unwrap();
+    assert_eq!(
+        project.groups["Broadcast rotation"].order,
+        CameraOrder::Sequential
+    );
+    assert_eq!(project.skip_destination(1_680), Some(2_460));
+
+    let settings_path = dir.path().join("settings.json");
+    fs::write(
+        &settings_path,
+        r#"{"recorder":"shadow_play","stop_on_final":true}"#,
+    )
+    .unwrap();
+    let config = storage::load_settings(&settings_path).unwrap();
+    assert_eq!(config.recording_shortcut(true).unwrap().label(), "Alt+F9");
 }

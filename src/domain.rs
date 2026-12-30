@@ -27,6 +27,8 @@ impl Target {
 pub enum Event {
     Cut { car: u16, target: Target },
     Skip,
+    StartRecording,
+    StopRecording,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,10 +45,20 @@ pub enum Interval {
     Random,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraOrder {
+    #[default]
+    Sequential,
+    Random,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub cameras: Vec<String>,
     pub interval: Interval,
+    #[serde(default)]
+    pub order: CameraOrder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,9 +124,7 @@ impl Project {
         use std::ops::Bound::{Excluded, Unbounded};
         self.nodes
             .range((Excluded(frame), Unbounded))
-            .find_map(|(&frame, node)| {
-                (node.enabled && matches!(node.event, Event::Cut { .. })).then_some(frame)
-            })
+            .find_map(|(&frame, node)| (node.enabled && node.event != Event::Skip).then_some(frame))
     }
 
     pub fn demo() -> Self {
@@ -127,6 +137,7 @@ impl Project {
             Group {
                 cameras: ["Trackside", "Chase", "Cockpit"].map(str::to_owned).into(),
                 interval: Interval::Fixed { seconds: 4 },
+                order: CameraOrder::Sequential,
             },
         );
         for (frame, event) in [
@@ -273,7 +284,11 @@ pub struct Settings {
     pub recorder: Recorder,
     pub start: Option<Shortcut>,
     pub stop: Option<Shortcut>,
-    pub stop_on_final: bool,
+    pub shadowplay_start: Option<Shortcut>,
+    pub shadowplay_stop: Option<Shortcut>,
+    pub native_start: Option<Shortcut>,
+    pub native_stop: Option<Shortcut>,
+    pub native_hotkeys: bool,
     pub hide_ui_playback: bool,
     pub hide_ui_recording: bool,
     pub show_inactive: bool,
@@ -294,11 +309,22 @@ impl Default for Settings {
             win: false,
             key: "R".into(),
         };
+        let shadowplay = Shortcut {
+            ctrl: false,
+            shift: false,
+            alt: true,
+            win: false,
+            key: "F9".into(),
+        };
         Self {
             recorder: Recorder::None,
             start: Some(hotkey.clone()),
             stop: Some(hotkey),
-            stop_on_final: true,
+            shadowplay_start: Some(shadowplay.clone()),
+            shadowplay_stop: Some(shadowplay),
+            native_start: None,
+            native_stop: None,
+            native_hotkeys: false,
             hide_ui_playback: true,
             hide_ui_recording: true,
             show_inactive: false,
@@ -314,7 +340,17 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
-        for shortcut in [&self.start, &self.stop].into_iter().flatten() {
+        for shortcut in [
+            &self.start,
+            &self.stop,
+            &self.shadowplay_start,
+            &self.shadowplay_stop,
+            &self.native_start,
+            &self.native_stop,
+        ]
+        .into_iter()
+        .flatten()
+        {
             shortcut.validate_assignment()?;
         }
         if self
@@ -327,24 +363,30 @@ impl Settings {
         Ok(())
     }
 
-    pub fn recording_shortcut(&self, start: bool) -> Result<Shortcut, String> {
+    pub fn shortcut_bindings(&mut self) -> Option<(&mut Option<Shortcut>, &mut Option<Shortcut>)> {
         match self.recorder {
-            Recorder::Obs => (if start { &self.start } else { &self.stop })
-                .clone()
-                .ok_or_else(|| {
-                    format!(
-                        "Set the OBS {} shortcut in Settings",
-                        if start { "start" } else { "stop" }
-                    )
-                }),
-            Recorder::ShadowPlay => Ok(Shortcut {
-                ctrl: false,
-                shift: false,
-                alt: true,
-                win: false,
-                key: "F9".into(),
-            }),
-            _ => Err("The selected recorder has no shortcut".into()),
+            Recorder::Obs => Some((&mut self.start, &mut self.stop)),
+            Recorder::ShadowPlay => Some((&mut self.shadowplay_start, &mut self.shadowplay_stop)),
+            Recorder::InSim if self.native_hotkeys => {
+                Some((&mut self.native_start, &mut self.native_stop))
+            }
+            _ => None,
         }
+    }
+
+    pub fn recording_shortcut(&self, start: bool) -> Result<&Shortcut, String> {
+        let (on, off) = match self.recorder {
+            Recorder::Obs => (&self.start, &self.stop),
+            Recorder::ShadowPlay => (&self.shadowplay_start, &self.shadowplay_stop),
+            Recorder::InSim if self.native_hotkeys => (&self.native_start, &self.native_stop),
+            _ => return Err("The selected recorder uses no shortcut".into()),
+        };
+        (if start { on } else { off }).as_ref().ok_or_else(|| {
+            format!(
+                "Set the {} {} shortcut in Settings",
+                self.recorder.label(),
+                if start { "start" } else { "stop" }
+            )
+        })
     }
 }

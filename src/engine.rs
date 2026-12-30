@@ -1,7 +1,7 @@
 //! Deterministic replay-frame sequencing and seek acknowledgement.
 use crate::{
     backend::{Command, Speed},
-    domain::{Event, Frame, Group, Interval, Project, REPLAY_FPS, Target},
+    domain::{CameraOrder, Event, Frame, Group, Interval, Project, REPLAY_FPS, Target},
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ struct Cut {
 enum Action {
     Cut(Cut),
     Skip { destination: usize },
+    Recording(bool),
 }
 
 #[derive(Debug)]
@@ -38,12 +39,13 @@ struct Rotation {
 struct Pending {
     destination: usize,
     deadline: Instant,
+    resume: Speed,
 }
 
-#[derive(Debug, Default)]
-pub struct Advance {
-    pub commands: Vec<Command>,
-    pub final_cut: bool,
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    Replay(Command),
+    Recording(bool),
 }
 
 pub struct Engine {
@@ -62,11 +64,11 @@ impl Engine {
     pub fn new(project: Project, start: Frame, seed: u64) -> Result<Self, String> {
         project.validate()?;
         let mut entries = Vec::new();
-        let mut next_cut = None;
+        let mut destination = None;
         for (&frame, node) in project.nodes.iter().rev().filter(|(_, node)| node.enabled) {
             match &node.event {
                 Event::Cut { car, target } => {
-                    next_cut = Some(entries.len());
+                    destination = Some(entries.len());
                     entries.push(Entry {
                         frame,
                         action: Action::Cut(Cut {
@@ -75,8 +77,15 @@ impl Engine {
                         }),
                     });
                 }
+                Event::StartRecording | Event::StopRecording => {
+                    destination = Some(entries.len());
+                    entries.push(Entry {
+                        frame,
+                        action: Action::Recording(node.event == Event::StartRecording),
+                    });
+                }
                 Event::Skip => {
-                    if let Some(destination) = next_cut {
+                    if let Some(destination) = destination {
                         entries.push(Entry {
                             frame,
                             action: Action::Skip { destination },
@@ -98,7 +107,7 @@ impl Engine {
             .rev()
             .find_map(|entry| match &entry.action {
                 Action::Cut(cut) => Some((entry.frame, cut.clone())),
-                Action::Skip { .. } => None,
+                Action::Skip { .. } | Action::Recording(_) => None,
             });
         Ok(Self {
             project,
@@ -123,30 +132,38 @@ impl Engine {
         self.pending.is_some()
     }
 
-    pub fn has_remaining_cut(&self) -> bool {
-        self.next < self.entries.len()
+    pub fn has_recording_start(&self) -> bool {
+        self.entries[self.next..]
+            .iter()
+            .any(|entry| matches!(entry.action, Action::Recording(true)))
     }
 
-    pub fn tick(&mut self, frame: Frame, speed: Speed, now: Instant) -> Result<Advance, String> {
-        let mut result = Advance::default();
+    pub fn tick(
+        &mut self,
+        frame: Frame,
+        speed: Speed,
+        now: Instant,
+    ) -> Result<Vec<Effect>, String> {
+        let mut result = Vec::new();
         if let Some(pending) = &self.pending {
             let target = self.entries[pending.destination].frame;
             if frame == target && speed == Speed::PAUSE {
                 self.next = pending.destination;
+                let resume = pending.resume;
                 self.pending = None;
                 self.last_frame = frame;
-                self.apply_due(frame, now, &mut result);
-                result.commands.push(Command::Speed(Speed::PLAY));
+                self.apply_due(frame, resume, now, &mut result);
+                result.push(Effect::Replay(Command::Speed(resume)));
                 return Ok(result);
             }
             if now >= pending.deadline {
                 return Err(format!(
-                    "iRacing did not confirm the skip to frame {target}. Check replay spooling."
+                    "iRacing did not confirm the jump to frame {target}. Check replay spooling."
                 ));
             }
             return Ok(result);
         }
-        if speed != Speed::PLAY {
+        if speed.value <= 0 {
             return Ok(result);
         }
         if frame < self.last_frame {
@@ -157,18 +174,18 @@ impl Engine {
             && self
                 .entries
                 .get(self.next)
-                .is_none_or(|entry| entry.frame > frame)
+                .is_none_or(|entry| entry.frame > frame || !matches!(entry.action, Action::Cut(_)))
         {
-            self.apply_cut(node_frame, frame, cut, &mut result.commands);
+            self.apply_cut(node_frame, frame, cut, &mut result);
         }
-        self.apply_due(frame, now, &mut result);
+        self.apply_due(frame, speed, now, &mut result);
         if self.pending.is_none() {
-            self.rotate(frame, &mut result.commands);
+            self.rotate(frame, &mut result);
         }
         Ok(result)
     }
 
-    fn apply_due(&mut self, frame: Frame, now: Instant, result: &mut Advance) {
+    fn apply_due(&mut self, frame: Frame, speed: Speed, now: Instant, result: &mut Vec<Effect>) {
         while let Some(entry) = self
             .entries
             .get(self.next)
@@ -178,50 +195,47 @@ impl Engine {
             self.next += 1;
             match &entry.action {
                 Action::Cut(cut) => {
-                    self.apply_cut(entry.frame, frame, cut.clone(), &mut result.commands);
-                    result.final_cut = self.next == self.entries.len();
+                    self.apply_cut(entry.frame, frame, cut.clone(), result);
                 }
+                Action::Recording(start) => result.push(Effect::Recording(*start)),
                 Action::Skip { destination } => {
                     let target = self.entries[*destination].frame;
                     if target <= frame {
                         continue;
                     }
-                    self.rotation = None;
+                    if let Some(rotation) = &mut self.rotation {
+                        rotation.next_frame = rotation.next_frame.saturating_add(target - frame);
+                    }
                     self.pending = Some(Pending {
                         destination: *destination,
                         deadline: now + SEEK_TIMEOUT,
+                        resume: speed,
                     });
-                    result
-                        .commands
-                        .extend([Command::Speed(Speed::PAUSE), Command::Seek(target)]);
+                    result.extend(
+                        [Command::Speed(Speed::PAUSE), Command::Seek(target)].map(Effect::Replay),
+                    );
                     return;
                 }
             }
         }
     }
 
-    fn apply_cut(
-        &mut self,
-        node_frame: Frame,
-        frame: Frame,
-        cut: Cut,
-        commands: &mut Vec<Command>,
-    ) {
+    fn apply_cut(&mut self, node_frame: Frame, frame: Frame, cut: Cut, commands: &mut Vec<Effect>) {
         self.active_node = Some(node_frame);
         match cut.target {
             Target::Camera(camera) => {
                 self.rotation = None;
-                commands.push(Command::Cut {
+                commands.push(Effect::Replay(Command::Cut {
                     car: cut.car,
                     camera,
-                });
+                }));
             }
             Target::Group(name) => {
                 let group = &self.project.groups[&name];
-                commands.push(Command::Cut {
+                commands.push(Effect::Replay(Command::Cut {
                     car: cut.car,
                     camera: group.cameras[0].clone(),
-                });
+                }));
                 self.rotation = Some(Rotation {
                     name,
                     car: cut.car,
@@ -232,20 +246,27 @@ impl Engine {
         }
     }
 
-    fn rotate(&mut self, frame: Frame, commands: &mut Vec<Command>) {
+    fn rotate(&mut self, frame: Frame, commands: &mut Vec<Effect>) {
         if let Some(rotation) = self
             .rotation
             .as_mut()
             .filter(|rotation| frame >= rotation.next_frame)
         {
             let group = &self.project.groups[&rotation.name];
-            rotation.member = (rotation.member + 1) % group.cameras.len();
+            let count = group.cameras.len();
+            rotation.member = match group.order {
+                CameraOrder::Random if count > 1 => {
+                    let candidate = self.rng.random_range(0..count - 1);
+                    candidate + usize::from(candidate >= rotation.member)
+                }
+                _ => (rotation.member + 1) % count,
+            };
             rotation.next_frame = frame.saturating_add(delay_frames(group, &mut self.rng));
             if group.cameras.len() > 1 {
-                commands.push(Command::Cut {
+                commands.push(Effect::Replay(Command::Cut {
                     car: rotation.car,
                     camera: group.cameras[rotation.member].clone(),
-                });
+                }));
             }
         }
     }

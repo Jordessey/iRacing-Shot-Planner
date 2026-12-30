@@ -99,6 +99,11 @@ pub trait Replay: Send {
                 Err("Enable video and screen capture in iRacing and restart the simulator".into())
             }
             Recorder::InSim if snapshot.native_active => Err("iRacing is already recording".into()),
+            Recorder::InSim if config.native_hotkeys => {
+                config.recording_shortcut(true)?.virtual_key()?;
+                config.recording_shortcut(false)?.virtual_key()?;
+                Ok(())
+            }
             Recorder::InSim => Ok(()),
             recorder => {
                 config.recording_shortcut(true)?.virtual_key()?;

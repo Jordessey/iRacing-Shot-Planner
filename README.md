@@ -1,6 +1,6 @@
 # iRacing Shot Planner
 
-Plan camera cuts and forward skips, preview them in iRacing, and record the sequence with the simulator or an external recorder. The Windows adapter connects to a replay already open in iRacing. The demo on Windows or Linux provides editable replay data and simulated capture.
+Plan camera cuts and forward jumps, preview them in iRacing, and record the sequence with the simulator or an external recorder. The Windows adapter connects to a replay already open in iRacing. The demo on Windows or Linux provides editable replay data and simulated capture.
 
 ## Install on x64 Windows
 
@@ -22,9 +22,9 @@ On Windows, launch `target/release/iracing-shot-planner.exe` with an iRacing rep
 
 1. Use the ruler, frame entry, frame steps, or Navigate menu to reach the desired frame. The ruler uses minutes, seconds, and frames at 60 replay frames per second.
 2. Select **Camera cut**, choose a car and a camera or group, and add the event. Select a row to edit its frame, target, or enabled state. Double-click it or select **Go to event** to preview the saved choice.
-3. Add a **Frame skip** to jump forward. The next enabled camera cut, including a group cut, sets the destination. A skip without a destination remains inactive.
-4. Rewind and select **Preview**. Starting between cuts restores the latest shot. Playback applies skips that it crosses after starting.
-5. Use **Camera groups** to name a group and order its cameras. Choose a fixed interval of 3–6 seconds or random timing in the same range. Members loop in order, the car comes from the cut, and each activation starts with the first camera. Random mode samples a fresh interval on every change.
+3. Choose **Sequence action → Jump to Next Sequence Action** to jump forward to the next enabled camera or recording action. A jump without a destination stays inactive. Existing frame-skip events use this name when opened.
+4. Rewind and select **Preview**, or press Play in iRacing with the project loaded. Starting between cuts restores the latest shot. Preview leaves recorder controls idle.
+5. Use **Camera groups** to choose the cameras, timing, and camera order separately. Set a fixed interval of 3–6 seconds or random intervals in that range. **Sequential** loops in list order. **Random** chooses any member other than the current one. Each activation starts on the first camera, keeps the same car, and continues rotating until another cut takes over or playback stops.
 
 Space starts or pauses preview, Left and Right step one frame, and Ctrl+S saves. Tab and Shift+Tab move focus through the editor. On narrow windows the inspector moves below the event list.
 
@@ -36,25 +36,25 @@ On Windows, the default data directory is `%LOCALAPPDATA%/iRacing Shot Planner`.
 
 ## Configure capture
 
-- **iRacing capture.** Enable **Video and screen capture** in the simulator and restart it if needed. Select **iRacing capture** in Settings. iRacing saves footage under `Documents/iRacing/videos`. Configure quality and format in iRacing's `app.ini`.
-- **OBS Studio.** Set global Start and Stop Recording hotkeys in OBS and allow them when its window is unfocused. Select **OBS Studio** in Shot Planner, click **Record shortcut** for each binding, press the combination, then save. Supported combinations use Ctrl, Shift, or Alt with letter, digit, function, or navigation keys. Match the bindings in both applications. Use an identical binding when OBS is configured to toggle. The default for both is Ctrl+Shift+R. Start OBS before recording.
-- **NVIDIA ShadowPlay.** Enable NVIDIA recording and set its recording toggle to Alt+F9. Start the NVIDIA overlay before using this mode. This adapter follows the original application's helper process and shortcut, which may differ in current NVIDIA software.
+- **iRacing capture.** Enable video and screen capture in the simulator and restart it if needed. Select **iRacing capture** in Settings. SDK commands are the default. To use key bindings instead, enable **Use recording hotkeys instead of SDK commands** and capture Start and Stop. iRacing must receive those keys. Footage is saved under `Documents/iRacing/videos`.
+- **OBS Studio.** Set global Start and Stop Recording hotkeys in OBS. Choose **OBS Studio** in Shot Planner and use **Record shortcut** for each binding. Press the combination and save. The default is Ctrl+Shift+R for both.
+- **NVIDIA ShadowPlay.** Enable recording in the NVIDIA overlay. Choose **NVIDIA ShadowPlay** in Shot Planner and record the matching shortcut. If you use a toggle such as F22, set F22 for both Start and Stop. The default is Alt+F9 for both.
 
-Move to the start point and select **Record**. The iRacing adapter waits for the simulator to report capture active before starting playback. External recorder status reports that the shortcut was sent. With final-cut stopping enabled, the worker sends the final cut before it pauses and stops capture. Select **Stop capture only** to keep previewing.
+From **Sequence action**, add **Start Recording** and **Stop Recording** at the frames where you want the capture to begin and end. Rewind before Start Recording and select **Run with recording**. A stop event ends capture while replay playback and camera changes continue. The toolbar can still stop capture manually. Stopping the sequence, closing the app, or losing the replay connection attempts to stop capture as cleanup. External recorder status reports that Shot Planner sent the requested shortcut.
 
 ## Build an installer and draft a release
 
-GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.0`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.1`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
-To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.0 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.1 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
 
 ## Windows acceptance checks
 
 The Linux demo, automated tests, and Windows cross-target checks exercise different parts of the application. Live operation requires Windows, an iRacing installation, a replay, and the selected recorder.
 
 1. Open a saved replay and connect. Check the driver list, a custom camera, exact frame seek, and lap/session navigation. Open another replay and verify that it loads its corresponding project.
-2. Preview two cuts, a long skip, and a three-camera group. Check the visible destination and repeat from an intermediate frame. Replay spooling can delay seeks. If iRacing fails to confirm a long seek, disable replay spooling for editing and restart the simulator. This can limit replay size for live sessions.
-3. Record to iRacing, then OBS with distinct non-default start and stop bindings. Verify the resulting files and final cut. Disconnect iRacing during an OBS capture and verify OBS stops. Check ShadowPlay separately if used.
+2. Preview a single four-camera group using playback from both Shot Planner and iRacing. Verify sequential wrapping and random selection, then test a jump to a later action. Check the visible destination and repeat from an intermediate frame. Replay spooling can delay seeks. If iRacing fails to confirm a long seek, disable replay spooling for editing and restart the simulator. This can limit replay size for live sessions.
+3. Add explicit Start and Stop Recording events. Test native iRacing recording, OBS with different start and stop bindings, and ShadowPlay with F22 for both. Check the files and verify that playback continues after the stop action.
 4. Compare release-build CPU and memory with the original director on the same Windows host, replay, and recorder settings before claiming a performance improvement.
 
 See the [architecture and source analysis](docs/DESIGN.md) and [feature checklist](docs/FEATURES.md). The original WPF reference is MIT-licensed, copyright Ashley Kendall. The Windows protocol fields were cross-checked against [pyirsdk](https://github.com/kutu/pyirsdk/blob/master/irsdk.py).

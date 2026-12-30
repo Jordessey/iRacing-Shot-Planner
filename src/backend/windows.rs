@@ -292,12 +292,12 @@ impl Replay for WindowsReplay {
     }
 
     fn external_ready(&mut self, recorder: Recorder) -> Result<(), String> {
-        let executable = match recorder {
-            Recorder::Obs => "obs64.exe",
-            Recorder::ShadowPlay => "nvsphelper64.exe",
+        let executables: &[&str] = match recorder {
+            Recorder::Obs => &["obs64.exe"],
+            Recorder::ShadowPlay => &["nvsphelper64.exe", "NVIDIA Share.exe", "NVIDIA Overlay.exe"],
             _ => return Err("Choose an external recording method".into()),
         };
-        if process_exists(executable)? {
+        if process_exists(executables)? {
             Ok(())
         } else {
             Err(format!("Start {} before recording", recorder.label()))
@@ -309,7 +309,7 @@ impl Replay for WindowsReplay {
     }
 }
 
-fn process_exists(executable: &str) -> Result<bool, String> {
+fn process_exists(executables: &[&str]) -> Result<bool, String> {
     // SAFETY: the valid snapshot handle and writable PROCESSENTRY32W stay in
     // this scope. CloseHandle is called on every path after successful creation.
     unsafe {
@@ -332,7 +332,11 @@ fn process_exists(executable: &str) -> Result<bool, String> {
                 .iter()
                 .position(|key| *key == 0)
                 .unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case(executable) {
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            if executables
+                .iter()
+                .any(|executable| name.eq_ignore_ascii_case(executable))
+            {
                 found = true;
                 break;
             }

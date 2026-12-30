@@ -4,7 +4,9 @@ mod timeline;
 use eframe::egui::{self, Color32, Key, RichText};
 use iracing_shot_planner::{
     backend::{Command, Search, Snapshot, Speed},
-    domain::{Event, Frame, Group, Interval, MAX_FRAME, Node, Project, Settings, Target},
+    domain::{
+        CameraOrder, Event, Frame, Group, Interval, MAX_FRAME, Node, Project, Settings, Target,
+    },
     storage::{self, StorageError},
     worker::{Intent, Status, Worker},
 };
@@ -41,12 +43,33 @@ struct FileDialog {
     title: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NodeKind {
+    Cut,
+    Jump,
+    StartRecording,
+    StopRecording,
+}
+
+impl NodeKind {
+    const JUMP_LABEL: &str = "Jump to Next Sequence Action";
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cut => "Camera cut",
+            Self::Jump => Self::JUMP_LABEL,
+            Self::StartRecording => "Start Recording",
+            Self::StopRecording => "Stop Recording",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct NodeDraft {
     source: Option<Frame>,
     frame: Frame,
     enabled: bool,
-    skip: bool,
+    kind: NodeKind,
     car: u16,
     target: Target,
 }
@@ -57,6 +80,7 @@ struct GroupDraft {
     name: String,
     cameras: Vec<String>,
     interval: Interval,
+    order: CameraOrder,
 }
 
 pub struct Planner {
@@ -147,6 +171,7 @@ impl Planner {
         self.dirty = false;
         self.node = None;
         self.group = None;
+        self.sync_preview();
     }
 
     fn receive_status(&mut self) {
@@ -232,6 +257,15 @@ impl Planner {
             .map(|driver| driver.raw_number)
     }
 
+    fn sync_preview(&mut self) {
+        if let Err(error) = self.worker.send(Intent::SetPreview {
+            project: self.project.clone(),
+            settings: self.settings.clone(),
+        }) {
+            self.error = Some(error);
+        }
+    }
+
     fn mark_dirty(&mut self) {
         self.dirty = true;
         if self.autosave
@@ -239,6 +273,7 @@ impl Planner {
         {
             self.save(path);
         }
+        self.sync_preview();
     }
 
     fn save(&mut self, path: PathBuf) -> bool {

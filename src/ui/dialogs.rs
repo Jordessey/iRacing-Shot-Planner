@@ -182,7 +182,7 @@ impl Planner {
             ui.set_width(350.0);
             if action == "clear" {
                 ui.heading("Clear timeline events?");
-                ui.label("This removes every cut and skip in the current project.");
+                ui.label("This removes every action in the current project.");
             } else {
                 ui.heading("Discard unsaved changes?");
                 ui.label("Save the current project before continuing to keep your edits.");
@@ -234,10 +234,8 @@ impl Planner {
                 if key != Key::Escape {
                     match recorded_shortcut(key, modifiers) {
                         Ok(shortcut) => {
-                            if start {
-                                draft.start = Some(shortcut);
-                            } else {
-                                draft.stop = Some(shortcut);
+                            if let Some((on, off)) = draft.shortcut_bindings() {
+                                *if start { on } else { off } = Some(shortcut);
                             }
                             self.error = None;
                             ctx.input_mut(|input| {
@@ -260,31 +258,44 @@ impl Planner {
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 155.0).max(230.0)).show(ui, |ui| {
                 ui.label(RichText::new("Recording").strong());
                 egui::ComboBox::from_id_salt("recorder").selected_text(draft.recorder.label()).show_ui(ui, |ui| {
-                    for mode in Recorder::ALL { ui.selectable_value(&mut draft.recorder, mode, mode.label()); }
+                    for mode in Recorder::ALL {
+                        if ui.selectable_value(&mut draft.recorder, mode, mode.label()).changed() {
+                            self.shortcut_capture = None;
+                        }
+                    }
                 });
                 match draft.recorder {
                     Recorder::Obs => ui.colored_label(MUTED, "Assign matching global Start Recording and Stop Recording hotkeys in OBS."),
                     Recorder::InSim => ui.colored_label(MUTED, "Enable video and screen capture in iRacing, then restart the simulator."),
-                    Recorder::ShadowPlay => ui.colored_label(MUTED, "Enable NVIDIA recording and set its recording toggle to Alt+F9."),
-                    Recorder::None => ui.colored_label(MUTED, "Choose a recording method to use Record."),
+                    Recorder::ShadowPlay => ui.colored_label(MUTED, "Assign the same shortcut as your NVIDIA recording toggle, or set separate bindings if your recorder supports them."),
+                    Recorder::None => ui.colored_label(MUTED, "Choose a recording method to use Run with recording."),
                 };
-                for (start, binding) in [(true, &mut draft.start), (false, &mut draft.stop)] {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(if start { "OBS start" } else { "OBS stop" });
-                        ui.monospace(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
-                        let capture = if self.shortcut_capture == Some(start) { "Press shortcut (Esc cancels)" } else { "Record shortcut" };
-                        if ui.button(capture).clicked() { self.shortcut_capture = Some(start); }
-                        if ui.small_button("Clear").clicked() { *binding = None; self.shortcut_capture = None; }
-                        if ui.small_button("Default").clicked() {
-                            *binding = Settings::default().start;
-                            self.shortcut_capture = None;
-                        }
-                    });
+                if draft.recorder == Recorder::InSim
+                    && ui.checkbox(&mut draft.native_hotkeys, "Use recording hotkeys instead of SDK commands").changed()
+                {
+                    self.shortcut_capture = None;
                 }
-                if draft.start.is_some() && draft.start == draft.stop {
-                    ui.colored_label(AMBER, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
+                let mut defaults = Settings { recorder: draft.recorder, native_hotkeys: draft.native_hotkeys, ..Settings::default() };
+                if let Some(((on, off), (default_on, default_off))) =
+                    draft.shortcut_bindings().zip(defaults.shortcut_bindings())
+                {
+                    for (start, binding, default) in [(true, &mut *on, default_on), (false, &mut *off, default_off)] {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(if start { "Start recording" } else { "Stop recording" });
+                            ui.monospace(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
+                            let capture = if self.shortcut_capture == Some(start) { "Press shortcut (Esc cancels)" } else { "Record shortcut" };
+                            if ui.button(capture).clicked() { self.shortcut_capture = Some(start); }
+                            if ui.small_button("Clear").clicked() { *binding = None; self.shortcut_capture = None; }
+                            if ui.small_button("Default").clicked() {
+                                *binding = default.clone();
+                                self.shortcut_capture = None;
+                            }
+                        });
+                    }
+                    if on.is_some() && on == off {
+                        ui.colored_label(AMBER, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
+                    }
                 }
-                ui.checkbox(&mut draft.stop_on_final, "Stop recording just after the final cut");
                 ui.checkbox(&mut draft.hide_ui_recording, "Hide simulator UI during recording");
                 ui.checkbox(&mut draft.hide_ui_playback, "Hide simulator UI during preview");
                 ui.separator();
@@ -303,6 +314,7 @@ impl Planner {
                         self.error = Some(format!("Saving settings: {error}"));
                     } else {
                         self.settings = draft.clone();
+                        self.sync_preview();
                         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if draft.always_on_top {
                             egui::WindowLevel::AlwaysOnTop
                         } else { egui::WindowLevel::Normal }));
@@ -351,6 +363,11 @@ mod tests {
         let arrow = recorded_shortcut(Key::ArrowRight, egui::Modifiers::ALT).unwrap();
         assert_eq!(arrow.label(), "Alt+Right");
         assert_eq!(arrow.virtual_key().unwrap(), 0x27);
+        let f22 = recorded_shortcut(Key::F22, egui::Modifiers::NONE).unwrap();
+        assert_eq!(
+            (f22.label().as_str(), f22.virtual_key().unwrap()),
+            ("F22", 0x85)
+        );
         assert!(recorded_shortcut(Key::ArrowRight, egui::Modifiers::NONE).is_err());
     }
 }

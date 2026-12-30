@@ -2,7 +2,7 @@
 use crate::{
     backend::{Command, Demo, Replay, Snapshot, Speed, checked_seek},
     domain::{Event, Frame, Project, Recorder, Settings, Target},
-    engine::Engine,
+    engine::{Effect, Engine},
 };
 use std::{
     sync::{
@@ -15,7 +15,6 @@ use std::{
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
 const START_TIMEOUT: Duration = Duration::from_secs(3);
-const FINAL_CUT_TAIL: Duration = Duration::from_millis(250);
 
 pub enum Intent {
     Connect {
@@ -30,6 +29,10 @@ pub enum Intent {
         project: Project,
         settings: Settings,
         record: bool,
+    },
+    SetPreview {
+        project: Project,
+        settings: Settings,
     },
     Stop,
     StopCapture,
@@ -107,8 +110,7 @@ struct Run {
     engine: Engine,
     start_deadline: Instant,
     started: bool,
-    stop_on_final: bool,
-    final_deadline: Option<Instant>,
+    recording: Option<Settings>,
 }
 
 enum Capture {
@@ -132,6 +134,8 @@ struct Controller {
     preview: Option<Preview>,
     capture: Option<Capture>,
     prior_ui: Option<bool>,
+    auto_preview: Option<(Project, Settings)>,
+    preview_updated: bool,
 }
 
 fn platform(demo: bool) -> Box<dyn Replay> {
@@ -154,6 +158,8 @@ fn run(rx: Receiver<Intent>, shared: Arc<Mutex<Status>>, demo: bool) {
         preview: None,
         capture: None,
         prior_ui: None,
+        auto_preview: None,
+        preview_updated: false,
     };
     let mut next_poll = Instant::now();
     loop {
@@ -213,7 +219,8 @@ impl Controller {
             Some(Capture::External(_)) if self.status.demo => Some("Simulated recording"),
             Some(Capture::External(settings)) => Some(match settings.recorder {
                 Recorder::Obs => "OBS recording requested",
-                _ => "ShadowPlay recording requested",
+                Recorder::ShadowPlay => "ShadowPlay recording requested",
+                _ => "iRacing recording shortcut sent",
             }),
             None => None,
         };
@@ -239,6 +246,11 @@ impl Controller {
 
     fn intent(&mut self, intent: Intent, now: Instant) -> Result<(), String> {
         match intent {
+            Intent::SetPreview { project, settings } => {
+                self.auto_preview = (!project.nodes.is_empty()).then_some((project, settings));
+                self.preview_updated = true;
+                return Ok(());
+            }
             Intent::Connect { demo } => {
                 self.stop(now, self.run.is_some())?;
                 if self.capture.is_some() {
@@ -300,7 +312,7 @@ impl Controller {
                 settings,
                 record,
             } => {
-                self.start(project, settings, record, &snapshot, now)?;
+                self.start(project, settings, record, false, &snapshot, now)?;
             }
             _ => {}
         }
@@ -313,6 +325,7 @@ impl Controller {
         project: Project,
         settings: Settings,
         record: bool,
+        follow: bool,
         snap: &Snapshot,
         now: Instant,
     ) -> Result<(), String> {
@@ -350,8 +363,8 @@ impl Controller {
             .unwrap_or_default()
             .as_nanos() as u64;
         let engine = Engine::new(project, snap.frame, seed)?;
-        if record && settings.stop_on_final && !engine.has_remaining_cut() {
-            return Err("Rewind to a cut or turn off automatic recording stop in Settings".into());
+        if record && !engine.has_recording_start() {
+            return Err("Add an enabled Start Recording event at or after the playhead".into());
         }
         if self.capture.is_some() {
             return Err("Stop the current recording before starting another sequence".into());
@@ -361,7 +374,8 @@ impl Controller {
         }
         self.stop(now, false)?;
 
-        if record && settings.hide_ui_recording || !record && settings.hide_ui_playback {
+        if !follow && (record && settings.hide_ui_recording || !record && settings.hide_ui_playback)
+        {
             let state = snap
                 .camera_state
                 .ok_or("Simulator camera state is unavailable")?;
@@ -370,38 +384,42 @@ impl Controller {
         }
         self.run = Some(Run {
             engine,
-            start_deadline: now + CAPTURE_TIMEOUT + START_TIMEOUT,
-            started: false,
-            stop_on_final: record && settings.stop_on_final,
-            final_deadline: None,
+            start_deadline: now + START_TIMEOUT,
+            started: follow,
+            recording: record.then_some(settings),
         });
 
-        let result = self.begin_playback(settings, record, now);
-        if result.is_err() {
+        if !follow && let Err(error) = self.replay.send(&Command::Speed(Speed::PLAY)) {
             self.stop(now, true)
                 .unwrap_or_else(|error| log::error!("{error}"));
+            return Err(error);
         }
-        result
+        Ok(())
     }
 
-    fn begin_playback(
+    fn start_capture(
         &mut self,
         settings: Settings,
-        record: bool,
+        snap: &Snapshot,
         now: Instant,
     ) -> Result<(), String> {
-        if record {
-            self.replay.send(&Command::Speed(Speed::PAUSE))?;
-            if settings.recorder == Recorder::InSim {
-                self.replay.send(&Command::NativeCapture(true))?;
-                self.capture = Some(Capture::Starting(now + CAPTURE_TIMEOUT));
-                return Ok(());
+        match self.capture {
+            Some(Capture::Stopping(_) | Capture::StopUnconfirmed) => {
+                return Err("The previous iRacing capture has not confirmed its stop".into());
             }
+            Some(_) => return Ok(()),
+            None => {}
+        }
+        self.replay.recording_ready(&settings, snap)?;
+        if settings.recorder == Recorder::InSim && !settings.native_hotkeys {
+            self.replay.send(&Command::NativeCapture(true))?;
+            self.capture = Some(Capture::Starting(now + CAPTURE_TIMEOUT));
+        } else {
             self.replay
-                .external_capture(&settings.recording_shortcut(true)?)?;
+                .external_capture(settings.recording_shortcut(true)?)?;
             self.capture = Some(Capture::External(settings));
         }
-        self.replay.send(&Command::Speed(Speed::PLAY))
+        Ok(())
     }
 
     fn stop_capture(&mut self, now: Instant) -> Result<(), String> {
@@ -411,9 +429,11 @@ impl Controller {
                 self.capture = Some(Capture::Stopping(now + CAPTURE_TIMEOUT));
             }
             Some(Capture::External(settings)) => {
-                self.replay.external_ready(settings.recorder)?;
+                if settings.recorder != Recorder::InSim {
+                    self.replay.external_ready(settings.recorder)?;
+                }
                 self.replay
-                    .external_capture(&settings.recording_shortcut(false)?)?;
+                    .external_capture(settings.recording_shortcut(false)?)?;
                 self.capture = None;
             }
             _ => {}
@@ -477,7 +497,7 @@ impl Controller {
             }
             return Ok(());
         };
-        if let Some(old) = previous
+        if let Some(old) = &previous
             && (old.session.id != snap.session.id || old.session.replay != snap.session.replay)
         {
             self.prior_ui = None;
@@ -490,7 +510,6 @@ impl Controller {
         match self.capture {
             Some(Capture::Starting(_)) if snap.native_active => {
                 self.capture = Some(Capture::Native);
-                self.replay.send(&Command::Speed(Speed::PLAY))?;
             }
             Some(Capture::Starting(deadline)) if now >= deadline => {
                 return Err("iRacing did not confirm capture start".into());
@@ -521,14 +540,32 @@ impl Controller {
                 return Err(format!("Replay did not reach frame {}", preview.frame));
             }
         }
+        if self.run.is_none()
+            && self.preview.is_none()
+            && snap.session.replay
+            && snap.speed.value > 0
+        {
+            let beginning = previous.as_ref().filter(|sample| sample.speed.value <= 0);
+            if (self.preview_updated || beginning.is_some())
+                && let Some((project, settings)) = &self.auto_preview
+                && (project.session_id.is_none()
+                    || self.status.demo
+                    || project.session_id == snap.session.id)
+            {
+                self.preview_updated = false;
+                let mut start = snap.clone();
+                if let Some(sample) = beginning {
+                    start.frame = sample.frame.min(snap.frame);
+                }
+                self.start(project.clone(), settings.clone(), false, true, &start, now)?;
+            }
+        }
         let Some(run) = &mut self.run else {
             return Ok(());
         };
-        if matches!(self.capture, Some(Capture::Starting(_))) {
-            return Ok(());
-        }
+        self.preview_updated = false;
         let waiting = run.engine.waiting_for_seek();
-        if !waiting && snap.speed != Speed::PLAY {
+        if !waiting && snap.speed.value <= 0 {
             if run.started {
                 self.stop(now, false)?;
             } else if now >= run.start_deadline {
@@ -544,14 +581,19 @@ impl Controller {
             run.started = false;
             run.start_deadline = now + START_TIMEOUT;
         }
-        for command in advance.commands {
-            self.replay.send(&command)?;
-        }
-        if advance.final_cut && run.stop_on_final {
-            run.final_deadline = Some(now + FINAL_CUT_TAIL);
-        }
-        if run.final_deadline.is_some_and(|deadline| now >= deadline) {
-            self.stop(now, true)?;
+        let recording_enabled = run.recording.is_some();
+        for effect in advance {
+            match effect {
+                Effect::Replay(command) => self.replay.send(&command)?,
+                Effect::Recording(true) => {
+                    if let Some(settings) = self.run.as_ref().and_then(|run| run.recording.clone())
+                    {
+                        self.start_capture(settings, &snap, now)?;
+                    }
+                }
+                Effect::Recording(false) if recording_enabled => self.stop_capture(now)?,
+                Effect::Recording(false) => {}
+            }
         }
         Ok(())
     }
@@ -625,6 +667,8 @@ mod tests {
             preview: None,
             capture: Some(Capture::External(settings)),
             prior_ui: Some(false),
+            auto_preview: None,
+            preview_updated: false,
         };
         let error = worker.poll(now).unwrap_err();
         assert!(error.contains("disconnected"));

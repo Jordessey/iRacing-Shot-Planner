@@ -74,7 +74,11 @@ impl Planner {
                             if ui.button("Stop capture only").clicked() {
                                 self.send(Intent::StopCapture);
                             }
-                        } else if ui.button(RichText::new("Record").color(DANGER)).clicked() {
+                        } else if !playing
+                            && ui.button(RichText::new("Run with recording").color(DANGER))
+                                .on_hover_text("Execute the Start Recording and Stop Recording timeline events")
+                                .clicked()
+                        {
                             self.run_sequence(true);
                         }
                     }
@@ -272,14 +276,22 @@ impl Planner {
         ui.horizontal_wrapped(|ui| {
             let edit = !self.status.running;
             if ui.add_enabled(edit, primary("+  Camera cut")).clicked() {
-                self.new_node(false);
+                self.new_node(NodeKind::Cut);
             }
-            if ui
-                .add_enabled(edit, egui::Button::new("+  Frame skip"))
-                .clicked()
-            {
-                self.new_node(true);
-            }
+            ui.add_enabled_ui(edit, |ui| {
+                ui.menu_button("+  Sequence action", |ui| {
+                    for kind in [
+                        NodeKind::Jump,
+                        NodeKind::StartRecording,
+                        NodeKind::StopRecording,
+                    ] {
+                        if ui.button(kind.label()).clicked() {
+                            self.new_node(kind);
+                            ui.close();
+                        }
+                    }
+                });
+            });
             ui.separator();
             let current = self
                 .node
@@ -347,7 +359,10 @@ impl Planner {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Timeline events").strong().size(15.0));
             if self.project.nodes.is_empty() {
-                ui.colored_label(MUTED, "Add a camera cut or a forward skip at the playhead.");
+                ui.colored_label(
+                    MUTED,
+                    "Add a camera cut or a sequence action at the playhead.",
+                );
                 return;
             }
             let rows: Vec<_> = self.project.nodes.keys().copied().collect();
@@ -377,13 +392,15 @@ impl Planner {
                                 )
                             }
                             Event::Skip => (
-                                "Skip",
+                                "Jump",
                                 self.project.skip_destination(frame).map_or_else(
-                                    || "Needs a later enabled cut".into(),
+                                    || "Needs a later enabled action".into(),
                                     |to| format!("To frame {to} · {}", time_code(to)),
                                 ),
                                 BLUE,
                             ),
+                            Event::StartRecording => ("Record", "Start Recording".into(), DANGER),
+                            Event::StopRecording => ("Record", "Stop Recording".into(), DANGER),
                         };
                         let selected = selected == Some(frame);
                         let active = self.status.active_node == Some(frame);
@@ -410,11 +427,11 @@ impl Planner {
         });
     }
 
-    fn new_node(&mut self, skip: bool) {
+    fn new_node(&mut self, kind: NodeKind) {
         self.node = Some(NodeDraft {
             source: None,
             frame: self.frame(),
-            skip,
+            kind,
             enabled: true,
             car: self.current_car().unwrap_or(0),
             target: Target::Camera(self.current_camera().unwrap_or_default()),
@@ -423,15 +440,19 @@ impl Planner {
 
     fn select_node(&mut self, frame: Frame) {
         if let Some(node) = self.project.nodes.get(&frame) {
-            let (car, target, skip) = match &node.event {
-                Event::Cut { car, target } => (*car, target.clone(), false),
-                Event::Skip => (0, Target::Camera(String::new()), true),
+            let (car, target, kind) = match &node.event {
+                Event::Cut { car, target } => (*car, target.clone(), NodeKind::Cut),
+                Event::Skip => (0, Target::Camera(String::new()), NodeKind::Jump),
+                Event::StartRecording => {
+                    (0, Target::Camera(String::new()), NodeKind::StartRecording)
+                }
+                Event::StopRecording => (0, Target::Camera(String::new()), NodeKind::StopRecording),
             };
             self.node = Some(NodeDraft {
                 source: Some(frame),
                 frame,
                 enabled: node.enabled,
-                skip,
+                kind,
                 car,
                 target,
             });
@@ -444,7 +465,7 @@ impl Planner {
             .nodes
             .get(&frame)
             .and_then(|node| match &node.event {
-                Event::Skip => None,
+                Event::Skip | Event::StartRecording | Event::StopRecording => None,
                 Event::Cut { car, target } => Some((
                     *car,
                     match target {
@@ -468,15 +489,7 @@ impl Planner {
                 return;
             };
             let mut keep = true;
-            ui.label(
-                RichText::new(if draft.skip {
-                    "Frame skip"
-                } else {
-                    "Camera cut"
-                })
-                .strong()
-                .size(15.0),
-            );
+            ui.label(RichText::new(draft.kind.label()).strong().size(15.0));
             ui.add_enabled_ui(!self.status.running, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
@@ -489,14 +502,19 @@ impl Planner {
                     }
                 });
                 ui.checkbox(&mut draft.enabled, "Enabled");
-                if draft.skip {
+                if draft.kind == NodeKind::Jump {
                     let label = self.project.skip_destination(draft.frame).map_or_else(
-                        || "Add a later enabled camera cut to activate this skip.".into(),
+                        || {
+                            "Add a later enabled camera or recording action to activate this jump."
+                                .into()
+                        },
                         |end| format!("Destination: frame {end}"),
                     );
                     ui.colored_label(MUTED, label);
-                } else {
+                } else if draft.kind == NodeKind::Cut {
                     self.cut_picker(ui, &mut draft);
+                } else {
+                    ui.colored_label(MUTED, "This action runs in Run with recording mode.");
                 }
                 ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
@@ -617,18 +635,21 @@ impl Planner {
             self.error = Some(format!("Frame {} already has an event", draft.frame));
             return false;
         }
-        let event = if draft.skip {
-            Event::Skip
-        } else {
-            if draft.target.label().trim().is_empty()
-                || matches!(&draft.target, Target::Group(group) if !self.project.groups.contains_key(group))
-            {
-                self.error = Some("Choose a camera or an existing group".into());
-                return false;
-            }
-            Event::Cut {
-                car: draft.car,
-                target: draft.target.clone(),
+        let event = match draft.kind {
+            NodeKind::Jump => Event::Skip,
+            NodeKind::StartRecording => Event::StartRecording,
+            NodeKind::StopRecording => Event::StopRecording,
+            NodeKind::Cut => {
+                if draft.target.label().trim().is_empty()
+                    || matches!(&draft.target, Target::Group(group) if !self.project.groups.contains_key(group))
+                {
+                    self.error = Some("Choose a camera or an existing group".into());
+                    return false;
+                }
+                Event::Cut {
+                    car: draft.car,
+                    target: draft.target.clone(),
+                }
             }
         };
         if let Some(old) = draft.source {
@@ -658,6 +679,7 @@ impl Planner {
                     name: String::new(),
                     cameras: vec![self.current_camera().unwrap_or_default()],
                     interval: Interval::Fixed { seconds: 4 },
+                    order: CameraOrder::Sequential,
                 });
             }
         });
@@ -674,6 +696,7 @@ impl Planner {
                         name: name.clone(),
                         cameras: group.cameras.clone(),
                         interval: group.interval,
+                        order: group.order,
                     });
                 }
             }
@@ -697,11 +720,12 @@ impl Planner {
                             ui.add(egui::DragValue::new(seconds).range(3..=6).suffix(" s"));
                         }
                     });
-                    ui.label(RichText::new("Camera order").strong());
-                    ui.colored_label(
-                        MUTED,
-                        "Cameras loop in this order until the next timeline event.",
-                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Camera order");
+                        ui.radio_value(&mut draft.order, CameraOrder::Sequential, "Sequential");
+                        ui.radio_value(&mut draft.order, CameraOrder::Random, "Random");
+                    });
+                    ui.colored_label(MUTED, "The group starts with the first camera. Random order avoids immediate repeats.");
                     let mut change = None;
                     let len = draft.cameras.len();
                     for (idx, camera) in draft.cameras.iter_mut().enumerate() {
@@ -830,6 +854,7 @@ impl Planner {
             Group {
                 cameras: draft.cameras.clone(),
                 interval: draft.interval,
+                order: draft.order,
             },
         );
         draft.source = Some(name.to_owned());
