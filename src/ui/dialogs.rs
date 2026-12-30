@@ -232,31 +232,19 @@ impl Planner {
             if let Some((key, modifiers)) = pressed {
                 self.shortcut_capture = None;
                 if key != Key::Escape {
-                    let shortcut = Shortcut {
-                        ctrl: modifiers.ctrl,
-                        shift: modifiers.shift,
-                        alt: modifiers.alt,
-                        win: modifiers.mac_cmd,
-                        key: match key {
-                            Key::ArrowUp => "Up".into(),
-                            Key::ArrowDown => "Down".into(),
-                            Key::ArrowLeft => "Left".into(),
-                            Key::ArrowRight => "Right".into(),
-                            _ => format!("{key:?}"),
-                        },
-                    };
-                    if let Err(error) = shortcut.validate_assignment() {
-                        self.error = Some(error);
-                    } else {
-                        if start {
-                            draft.start = Some(shortcut);
-                        } else {
-                            draft.stop = Some(shortcut);
+                    match recorded_shortcut(key, modifiers) {
+                        Ok(shortcut) => {
+                            if start {
+                                draft.start = Some(shortcut);
+                            } else {
+                                draft.stop = Some(shortcut);
+                            }
+                            self.error = None;
+                            ctx.input_mut(|input| {
+                                input.consume_key(modifiers, key);
+                            });
                         }
-                        self.error = None;
-                        ctx.input_mut(|input| {
-                            input.consume_key(modifiers, key);
-                        });
+                        Err(error) => self.error = Some(error),
                     }
                 } else {
                     ctx.input_mut(|input| {
@@ -336,5 +324,33 @@ impl Planner {
         } else {
             self.settings_edit = Some(draft);
         }
+    }
+}
+
+fn recorded_shortcut(key: Key, modifiers: egui::Modifiers) -> Result<Shortcut, String> {
+    let shortcut = Shortcut {
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        win: false,
+        key: key.name().to_owned(),
+    };
+    shortcut.validate_assignment()?;
+    Ok(shortcut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_capture_maps_digits_and_navigation_keys() {
+        let digit = recorded_shortcut(Key::Num1, egui::Modifiers::CTRL).unwrap();
+        assert_eq!(digit.label(), "Ctrl+1");
+        assert_eq!(digit.virtual_key().unwrap(), 0x31);
+        let arrow = recorded_shortcut(Key::ArrowRight, egui::Modifiers::ALT).unwrap();
+        assert_eq!(arrow.label(), "Alt+Right");
+        assert_eq!(arrow.virtual_key().unwrap(), 0x27);
+        assert!(recorded_shortcut(Key::ArrowRight, egui::Modifiers::NONE).is_err());
     }
 }
