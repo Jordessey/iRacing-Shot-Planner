@@ -51,14 +51,3 @@ From **Add action**, add **Start Recording** and **Stop Recording** at the frame
 GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.11`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
 To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.11 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
-
-## Windows acceptance checks
-
-The Linux demo, automated tests, and Windows cross-target checks exercise different parts of the application. Live operation requires Windows, an iRacing installation, a replay, and the selected recorder.
-
-1. Open a saved replay and connect. Check the driver list, a custom camera, exact frame seek, and lap/session navigation. Open another replay and verify that it loads its corresponding project.
-2. Preview a single four-camera group using playback from both Shot Planner and iRacing. Verify sequential wrapping and random selection, then test a jump to a later action. Check the visible destination and repeat from an intermediate frame. Replay spooling can delay seeks. If iRacing fails to confirm a long seek, disable replay spooling for editing and restart the simulator. This can limit replay size for live sessions.
-3. Add explicit Start and Stop Recording events. Test native iRacing recording, OBS with WebSocket enabled, and ShadowPlay with F22 for both. Check the files and verify that playback continues after the stop action.
-4. Compare release-build CPU and memory with the original director on the same Windows host, replay, and recorder settings before claiming a performance improvement.
-
-See the [architecture and source analysis](docs/DESIGN.md) and [feature checklist](docs/FEATURES.md). The original WPF reference is MIT-licensed, copyright Ashley Kendall. The Windows protocol fields were cross-checked against [pyirsdk](https://github.com/kutu/pyirsdk/blob/master/irsdk.py).
