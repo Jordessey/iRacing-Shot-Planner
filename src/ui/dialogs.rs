@@ -261,6 +261,7 @@ impl Planner {
                     for mode in Recorder::ALL {
                         if ui.selectable_value(&mut draft.recorder, mode, mode.label()).changed() {
                             self.shortcut_capture = None;
+                            self.shortcut_entry = None;
                         }
                     }
                 });
@@ -274,6 +275,7 @@ impl Planner {
                     && ui.checkbox(&mut draft.native_hotkeys, "Use recording hotkeys instead of SDK commands").changed()
                 {
                     self.shortcut_capture = None;
+                    self.shortcut_entry = None;
                 }
                 let mut defaults = Settings { recorder: draft.recorder, native_hotkeys: draft.native_hotkeys, ..Settings::default() };
                 if let Some(((on, off), (default_on, default_off))) =
@@ -284,13 +286,51 @@ impl Planner {
                             ui.label(if start { "Start recording" } else { "Stop recording" });
                             ui.monospace(binding.as_ref().map_or_else(|| "Unassigned".into(), Shortcut::label));
                             let capture = if self.shortcut_capture == Some(start) { "Press shortcut (Esc cancels)" } else { "Record shortcut" };
-                            if ui.button(capture).clicked() { self.shortcut_capture = Some(start); }
-                            if ui.small_button("Clear").clicked() { *binding = None; self.shortcut_capture = None; }
+                            if ui.button(capture).clicked() {
+                                self.shortcut_entry = None;
+                                self.shortcut_capture = Some(start);
+                            }
+                            if ui.button("Type shortcut").on_hover_text("Enter a key such as F21 without pressing it").clicked() {
+                                self.shortcut_capture = None;
+                                self.shortcut_entry = Some((start, binding.as_ref().map_or_else(String::new, Shortcut::label)));
+                                self.error = None;
+                            }
+                            if ui.small_button("Clear").clicked() {
+                                *binding = None;
+                                self.shortcut_capture = None;
+                                self.shortcut_entry = None;
+                            }
                             if ui.small_button("Default").clicked() {
                                 *binding = default.clone();
                                 self.shortcut_capture = None;
+                                self.shortcut_entry = None;
                             }
                         });
+                        if self.shortcut_entry.as_ref().is_some_and(|(on, _)| *on == start)
+                            && let Some((_, mut text)) = self.shortcut_entry.take()
+                        {
+                            let mut keep = true;
+                            ui.horizontal_wrapped(|ui| {
+                                let input = ui.add(egui::TextEdit::singleline(&mut text)
+                                    .hint_text("F21 or Ctrl+Shift+R").desired_width(180.0));
+                                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                if ui.button("Apply shortcut").clicked() || enter {
+                                    match typed_shortcut(&text) {
+                                        Ok(shortcut) => {
+                                            *binding = Some(shortcut);
+                                            self.error = None;
+                                            keep = false;
+                                        }
+                                        Err(error) => self.error = Some(error),
+                                    }
+                                }
+                                if ui.button("Cancel entry").clicked() {
+                                    self.error = None;
+                                    keep = false;
+                                }
+                            });
+                            if keep { self.shortcut_entry = Some((start, text)); }
+                        }
                     }
                     if on.is_some() && on == off {
                         ui.colored_label(AMBER, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
@@ -309,7 +349,7 @@ impl Planner {
             });
             if let Some(error) = &self.error { ui.colored_label(DANGER, error); }
             ui.horizontal_wrapped(|ui| {
-                if ui.add(primary("Save settings")).clicked() {
+                if ui.add_enabled(self.shortcut_entry.is_none(), primary("Save settings")).clicked() {
                     if let Err(error) = storage::save_settings(&self.root.join("settings.json"), &draft) {
                         self.error = Some(format!("Saving settings: {error}"));
                     } else {
@@ -327,12 +367,14 @@ impl Planner {
                     let size = draft.window_size;
                     draft = Settings { window_size: size, ..Settings::default() };
                     self.shortcut_capture = None;
+                    self.shortcut_entry = None;
                 }
                 if ui.button("Cancel").clicked() { close = true; }
             });
         });
         if close || modal.should_close() {
             self.shortcut_capture = None;
+            self.shortcut_entry = None;
         } else {
             self.settings_edit = Some(draft);
         }
@@ -340,11 +382,41 @@ impl Planner {
 }
 
 fn recorded_shortcut(key: Key, modifiers: egui::Modifiers) -> Result<Shortcut, String> {
+    shortcut_from_key(key, modifiers, false)
+}
+
+fn typed_shortcut(text: &str) -> Result<Shortcut, String> {
+    let mut parts = text.split('+').map(str::trim);
+    let key_name = parts.next_back().unwrap_or_default();
+    let key = Key::ALL
+        .iter()
+        .copied()
+        .find(|key| key.name().eq_ignore_ascii_case(key_name))
+        .ok_or_else(|| "Enter a supported key such as F21 or Ctrl+Shift+R".to_owned())?;
+    let mut modifiers = egui::Modifiers::NONE;
+    let mut win = false;
+    for part in parts {
+        let modifier = match part.to_ascii_lowercase().as_str() {
+            "ctrl" => &mut modifiers.ctrl,
+            "shift" => &mut modifiers.shift,
+            "alt" => &mut modifiers.alt,
+            "win" => &mut win,
+            _ => return Err(format!("Unknown shortcut modifier ‘{part}’")),
+        };
+        if *modifier {
+            return Err(format!("Shortcut modifier ‘{part}’ is repeated"));
+        }
+        *modifier = true;
+    }
+    shortcut_from_key(key, modifiers, win)
+}
+
+fn shortcut_from_key(key: Key, modifiers: egui::Modifiers, win: bool) -> Result<Shortcut, String> {
     let shortcut = Shortcut {
         ctrl: modifiers.ctrl,
         shift: modifiers.shift,
         alt: modifiers.alt,
-        win: false,
+        win,
         key: key.name().to_owned(),
     };
     shortcut.validate_assignment()?;
@@ -354,6 +426,20 @@ fn recorded_shortcut(key: Key, modifiers: egui::Modifiers) -> Result<Shortcut, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_shortcut_supports_intercepted_f21_and_validates_input() {
+        let shortcut = typed_shortcut(" f21 ").unwrap();
+        assert_eq!(shortcut.label(), "F21");
+        assert_eq!(shortcut.virtual_key().unwrap(), 0x84);
+        assert_eq!(
+            typed_shortcut(" ctrl + Shift + r ").unwrap().label(),
+            "Ctrl+Shift+R"
+        );
+        for invalid in ["", "F25", "F21+F22", "Ctrl+Ctrl+F21", "Alt+F4", "Ctrl+S"] {
+            assert!(typed_shortcut(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn shortcut_capture_maps_digits_and_navigation_keys() {

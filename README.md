@@ -38,15 +38,15 @@ On Windows, the default data directory is `%LOCALAPPDATA%/iRacing Shot Planner`.
 
 - **iRacing capture.** Enable video and screen capture in the simulator and restart it if needed. Select **iRacing capture** in Settings. SDK commands are the default. To use key bindings instead, enable **Use recording hotkeys instead of SDK commands** and capture Start and Stop. iRacing must receive those keys. Footage is saved under `Documents/iRacing/videos`.
 - **OBS Studio.** Set global Start and Stop Recording hotkeys in OBS. Choose **OBS Studio** in Shot Planner and use **Record shortcut** for each binding. Press the combination and save. The default is Ctrl+Shift+R for both.
-- **NVIDIA ShadowPlay.** Enable recording in the NVIDIA overlay. Choose **NVIDIA ShadowPlay** in Shot Planner and record the matching shortcut. If you use a toggle such as F22, set F22 for both Start and Stop. The default is Alt+F9 for both.
+- **NVIDIA ShadowPlay.** Enable recording in the NVIDIA overlay. Choose **NVIDIA ShadowPlay** in Shot Planner and record the matching shortcut. If NVIDIA intercepts the keypress, click **Type shortcut**, enter the binding (for example, `F21`), and click **Apply shortcut**. For a toggle, set the same key for Start and Stop, then save settings. The default is Alt+F9 for both.
 
 From **Sequence action**, add **Start Recording** and **Stop Recording** at the frames where you want the capture to begin and end. Rewind before Start Recording and select **Run with recording**. A stop event ends capture while replay playback and camera changes continue. The toolbar can still stop capture manually. Stopping the sequence, closing the app, or losing the replay connection attempts to stop capture as cleanup. External recorder status reports that Shot Planner sent the requested shortcut.
 
 ## Build an installer and draft a release
 
-GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.1`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.2`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
-To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.1 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.2 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
 
 ## Windows acceptance checks
 
