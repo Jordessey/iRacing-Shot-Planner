@@ -9,27 +9,24 @@ impl Planner {
         let snap = self.status.snapshot.clone();
         let frame = self.frame();
         let ready = self.replay_ready();
-        card(PANEL, 12).show(ui, |ui| {
+        let playing =
+            self.status.running || snap.as_ref().is_some_and(|snap| snap.speed.value != 0);
+        card(PANEL, 9).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(time_code(frame))
-                        .monospace()
-                        .size(26.0)
-                        .strong(),
-                );
-                ui.label(
-                    RichText::new(format!("Frame {frame}"))
-                        .monospace()
-                        .color(MUTED),
-                );
+                ui.label(RichText::new(format!("Frame {frame}")).monospace().strong());
+                ui.separator();
+                ui.monospace(time_code(frame));
                 if let Some(snap) = &snap {
+                    ui.separator();
+                    ui.monospace(speed_label(snap.speed));
                     if let Some(driver) = snap
                         .session
                         .drivers
                         .iter()
                         .find(|driver| Some(driver.index) == snap.car)
                     {
+                        ui.separator();
                         ui.label(driver_label(snap, driver.raw_number));
                     }
                     if let Some(camera) = snap
@@ -38,59 +35,31 @@ impl Planner {
                         .iter()
                         .find(|view| Some(view.number) == snap.camera)
                     {
-                        ui.colored_label(AMBER, &camera.name);
-                    }
-                    if snap.speed.value != 0 {
-                        ui.colored_label(
-                            GREEN,
-                            if snap.speed.slow {
-                                format!("Slow {}", snap.speed.value)
-                            } else {
-                                format!("{}×", snap.speed.value)
-                            },
-                        );
+                        ui.separator();
+                        ui.colored_label(BLUE, &camera.name);
                     }
                 }
             });
             if self.settings.show_ruler {
                 self.ruler(ui, snap.as_ref());
             }
-            ui.add_enabled_ui(ready, |ui| {
+            ui.separator();
+            ui.add_enabled_ui(ready && !self.status.waiting, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let playing = self.status.running
-                        || snap.as_ref().is_some_and(|snap| snap.speed.value != 0);
-                    if playing {
-                        if ui.button("Pause").clicked() {
-                            self.send(Intent::Stop);
-                        }
-                    } else if ui.add(primary("▶  Preview")).clicked() {
-                        self.run_sequence(false);
-                    }
-                    if self.settings.show_capture {
-                        if self.status.recording.is_some() {
-                            if ui
-                                .button(RichText::new("■  Stop recording").color(DANGER))
-                                .clicked()
-                            {
-                                self.send(Intent::Stop);
-                            }
-                            if ui.button("Stop capture only").clicked() {
-                                self.send(Intent::StopCapture);
-                            }
-                        } else if !playing
-                            && ui.button(RichText::new("Run with recording").color(DANGER))
-                                .on_hover_text("Execute the Start Recording and Stop Recording timeline events")
-                                .clicked()
-                        {
-                            self.run_sequence(true);
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Start").on_hover_text("First frame").clicked() {
+                    if ui.button("First frame").clicked() {
                         self.seek(0);
                     }
                     if ui.button("−1").on_hover_text("Previous frame").clicked() {
                         self.seek(frame.saturating_sub(1));
+                    }
+                    if ui.add_enabled(!playing, primary("Preview")).clicked() {
+                        self.run_sequence(false);
+                    }
+                    if ui
+                        .add_enabled(playing, egui::Button::new("Pause"))
+                        .clicked()
+                    {
+                        self.send(Intent::Stop);
                     }
                     if ui.button("+1").on_hover_text("Next frame").clicked() {
                         self.seek(
@@ -99,78 +68,155 @@ impl Planner {
                                 .min(snap.as_ref().map_or(MAX_FRAME, |snap| snap.end)),
                         );
                     }
-                    ui.menu_button("Speed", |ui| {
-                        for (name, value, slow) in [
-                            ("Reverse 4×", -4, false),
-                            ("Reverse", -1, false),
-                            ("Reverse slow ½×", -2, true),
-                            ("Normal", 1, false),
-                            ("Slow ½×", 2, true),
-                            ("Slow ¼×", 4, true),
-                            ("Fast 2×", 2, false),
-                            ("Fast 4×", 4, false),
-                            ("Fast 8×", 8, false),
-                        ] {
-                            if ui.button(name).clicked() {
-                                self.transport(Command::Speed(Speed { value, slow }));
-                                ui.close();
-                            }
-                        }
-                    });
-                    if self.settings.show_search {
-                        ui.menu_button("Navigate", |ui| {
-                            for (label, mode) in [
-                                ("Previous lap", Search::PreviousLap),
-                                ("Next lap", Search::NextLap),
-                                ("Previous session", Search::PreviousSession),
-                                ("Next session", Search::NextSession),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    self.transport(Command::Search(mode));
-                                    ui.close();
-                                }
-                            }
-                            if let Some(snap) = &snap {
-                                if ui.button("Previous driver").clicked() {
-                                    self.step_driver(snap, false);
-                                    ui.close();
-                                }
-                                if ui.button("Next driver").clicked() {
-                                    self.step_driver(snap, true);
-                                    ui.close();
-                                }
-                                if let Some(camera_state) = snap.camera_state
-                                    && ui
-                                        .button(if camera_state & 8 == 0 {
-                                            "Hide simulator UI"
-                                        } else {
-                                            "Show simulator UI"
-                                        })
-                                        .clicked()
-                                {
-                                    self.transport(Command::UiHidden(camera_state & 8 == 0));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
+                    ui.separator();
                     let mut input = self.seek.unwrap_or(frame);
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut input)
-                                .range(0..=MAX_FRAME)
-                                .prefix("Frame "),
-                        )
-                        .changed()
-                    {
+                    let entry = ui.add(
+                        egui::DragValue::new(&mut input)
+                            .range(0..=MAX_FRAME)
+                            .prefix("Frame "),
+                    );
+                    if entry.changed() {
                         self.seek = Some(input);
                     }
-                    if ui.button("Go").clicked() {
+                    if ui.button("Go").clicked()
+                        || entry.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
+                    {
                         self.seek(input);
+                    }
+                    ui.label("Speed");
+                    ui.menu_button(
+                        snap.as_ref()
+                            .map_or_else(|| "Paused".into(), |snap| speed_label(snap.speed)),
+                        |ui| {
+                            for (name, value, slow) in [
+                                ("Reverse 4×", -4, false),
+                                ("Reverse", -1, false),
+                                ("Reverse slow ½×", -2, true),
+                                ("Normal 1×", 1, false),
+                                ("Slow ½×", 2, true),
+                                ("Slow ¼×", 4, true),
+                                ("Fast 2×", 2, false),
+                                ("Fast 4×", 4, false),
+                                ("Fast 8×", 8, false),
+                            ] {
+                                if ui.button(name).clicked() {
+                                    self.transport(Command::Speed(Speed { value, slow }));
+                                    ui.close();
+                                }
+                            }
+                        },
+                    );
+                    if self.settings.show_search {
+                        ui.label("Navigate by");
+                        egui::ComboBox::from_id_salt("navigate by")
+                            .width(78.0)
+                            .selected_text(self.navigate.label())
+                            .show_ui(ui, |ui| {
+                                for target in [
+                                    Navigate::Lap,
+                                    Navigate::Session,
+                                    Navigate::Driver,
+                                    Navigate::Event,
+                                ] {
+                                    ui.selectable_value(&mut self.navigate, target, target.label());
+                                }
+                            });
+                        if let Some(snapshot) = &snap {
+                            for (label, forward) in [("Previous", false), ("Next", true)] {
+                                if ui.button(label).clicked() {
+                                    self.navigate_replay(snapshot, forward);
+                                }
+                            }
+                        }
                     }
                 });
             });
+
+            ui.separator();
+            let compact = ui.available_width() < 620.0;
+            let preview_note = || {
+                RichText::new("Preview skips recording actions.")
+                    .small()
+                    .color(MUTED)
+            };
+            ui.horizontal_wrapped(|ui| {
+                if let Some(state) = snap.as_ref().and_then(|snap| snap.camera_state) {
+                    let mut visible = state & 8 == 0;
+                    if ui
+                        .add_enabled(ready, egui::Checkbox::new(&mut visible, "Sim UI visible"))
+                        .changed()
+                    {
+                        self.transport(Command::UiHidden(!visible));
+                    }
+                }
+                if self.settings.show_capture {
+                    let recorder_configured =
+                        self.settings.recorder != iracing_shot_planner::domain::Recorder::None;
+                    if ui
+                        .add_enabled(
+                            ready
+                                && !self.status.waiting
+                                && !playing
+                                && self.status.recording.is_none()
+                                && recorder_configured,
+                            egui::Button::new(
+                                RichText::new("Run with Recording").strong().color(TEXT),
+                            )
+                            .fill(RECORD),
+                        )
+                        .on_disabled_hover_text(
+                            "Open a saved replay, select a recorder, and pause before starting.",
+                        )
+                        .clicked()
+                    {
+                        self.run_sequence(true);
+                    }
+                    ui.add_enabled_ui(self.status.recording.is_some(), |ui| {
+                        if ui.button("Stop Recording").clicked() {
+                            self.send(Intent::Stop);
+                        }
+                        if ui.button("Stop Capture Only").clicked() {
+                            self.send(Intent::StopCapture);
+                        }
+                    });
+                }
+                if !compact {
+                    ui.label(preview_note());
+                }
+            });
+            if compact {
+                ui.label(preview_note());
+            }
         });
+    }
+
+    fn navigate_replay(&mut self, snap: &Snapshot, forward: bool) {
+        match (self.navigate, forward) {
+            (Navigate::Lap, true) => self.transport(Command::Search(Search::NextLap)),
+            (Navigate::Lap, false) => self.transport(Command::Search(Search::PreviousLap)),
+            (Navigate::Session, true) => self.transport(Command::Search(Search::NextSession)),
+            (Navigate::Session, false) => self.transport(Command::Search(Search::PreviousSession)),
+            (Navigate::Driver, _) => self.step_driver(snap, forward),
+            (Navigate::Event, _) => {
+                let frame = self
+                    .node
+                    .as_ref()
+                    .and_then(|node| node.source)
+                    .unwrap_or(snap.frame);
+                let next = if forward {
+                    self.project
+                        .nodes
+                        .range((Excluded(frame), Unbounded))
+                        .next()
+                } else {
+                    self.project.nodes.range(..frame).next_back()
+                };
+                if let Some((&frame, _)) = next {
+                    self.select_node(frame);
+                    self.preview_node(frame);
+                }
+            }
+        }
     }
 
     fn step_driver(&mut self, snap: &Snapshot, forward: bool) {
@@ -233,15 +279,71 @@ impl Planner {
             );
         }
         for (&frame, node) in &self.project.nodes {
-            let color = if !node.enabled {
-                MUTED
-            } else if matches!(node.event, Event::Skip) {
-                BLUE
-            } else {
-                AMBER
-            };
             let px = x(frame);
-            painter.circle_filled(egui::pos2(px, y - 6.0), 3.5, color);
+            let center = egui::pos2(px, y - 7.0);
+            let tint = if node.enabled {
+                match node.event {
+                    Event::Cut { .. } => BLUE,
+                    Event::Skip => AMBER,
+                    Event::StartRecording | Event::StopRecording => DANGER,
+                }
+            } else {
+                MUTED
+            };
+            match node.event {
+                Event::Cut { .. } => {
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            center + egui::vec2(0.0, -5.0),
+                            center + egui::vec2(-5.0, 4.0),
+                            center + egui::vec2(5.0, 4.0),
+                        ],
+                        tint,
+                        egui::Stroke::NONE,
+                    ));
+                }
+                Event::Skip => {
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            center + egui::vec2(-5.0, -4.0),
+                            center + egui::vec2(5.0, 0.0),
+                            center + egui::vec2(-5.0, 4.0),
+                        ],
+                        tint,
+                        egui::Stroke::NONE,
+                    ));
+                }
+                Event::StartRecording => {
+                    painter.circle_filled(center, 4.0, tint);
+                }
+                Event::StopRecording => {
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(center, egui::vec2(8.0, 8.0)),
+                        1.0,
+                        tint,
+                    );
+                }
+            }
+        }
+        if let Some(point) = response.hover_pos() {
+            let hovered = self
+                .project
+                .nodes
+                .iter()
+                .filter(|&(&frame, _)| (x(frame) - point.x).abs() <= 6.0);
+            let mut entries = hovered.peekable();
+            if let Some((&frame, node)) = entries.next() {
+                let label = format!("{} · Frame {frame}", node_kind(&node.event).label());
+                let more = entries.count();
+                response.clone().on_hover_text(if more > 0 {
+                    format!(
+                        "{label}
+{more} more nearby"
+                    )
+                } else {
+                    label
+                });
+            }
         }
         if let Some(snap) = snap {
             let cursor = x(snap.frame);
@@ -250,7 +352,7 @@ impl Planner {
                     egui::pos2(cursor, track.top() + 3.0),
                     egui::pos2(cursor, y + 3.0),
                 ],
-                egui::Stroke::new(2.0, TEXT),
+                egui::Stroke::new(2.0, BLUE),
             );
             if snap.session.replay
                 && response.clicked()
@@ -266,69 +368,34 @@ impl Planner {
 
     pub(super) fn sequence(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.heading(&self.project.title);
-            ui.colored_label(
-                MUTED,
-                format!(
-                    "{} events{}",
-                    self.project.nodes.len(),
-                    if self.dirty { "  ·  Unsaved" } else { "" }
-                ),
-            );
-        });
-        ui.horizontal_wrapped(|ui| {
             let edit = !self.status.running;
-            if ui.add_enabled(edit, primary("+  Camera cut")).clicked() {
-                self.new_node(NodeKind::Cut);
-            }
             ui.add_enabled_ui(edit, |ui| {
-                ui.menu_button("+  Sequence action", |ui| {
-                    for kind in [
-                        NodeKind::Jump,
-                        NodeKind::StartRecording,
-                        NodeKind::StopRecording,
-                    ] {
-                        if ui.button(kind.label()).clicked() {
-                            self.new_node(kind);
-                            ui.close();
+                egui::containers::menu::MenuButton::from_button(primary("+ Add Action")).ui(
+                    ui,
+                    |ui| {
+                        for kind in [
+                            NodeKind::Cut,
+                            NodeKind::Jump,
+                            NodeKind::StartRecording,
+                            NodeKind::StopRecording,
+                        ] {
+                            if ui.button(kind.label()).clicked() {
+                                self.new_node(kind);
+                                ui.close();
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
-            ui.separator();
-            let current = self
-                .node
-                .as_ref()
-                .and_then(|node| node.source)
-                .unwrap_or(self.frame());
-            let prev = self
-                .project
-                .nodes
-                .range(..current)
-                .next_back()
-                .map(|(&frame, _)| frame);
-            let next = self
-                .project
-                .nodes
-                .range((Excluded(current), Unbounded))
-                .next()
-                .map(|(&frame, _)| frame);
-            for (label, frame) in [("Previous event", prev), ("Next event", next)] {
-                if ui
-                    .add_enabled(frame.is_some() && edit, egui::Button::new(label))
-                    .clicked()
-                    && let Some(frame) = frame
-                {
-                    self.select_node(frame);
-                    if self.replay_ready() {
-                        self.preview_node(frame);
-                    }
-                }
-            }
+            ui.label(
+                RichText::new(format!("{} events", self.project.nodes.len()))
+                    .small()
+                    .color(MUTED),
+            );
             if ui
                 .add_enabled(
                     edit && !self.project.nodes.is_empty(),
-                    egui::Button::new("Clear events…"),
+                    egui::Button::new("Clear Timeline…"),
                 )
                 .clicked()
             {
@@ -336,11 +403,11 @@ impl Planner {
             }
         });
         ui.add_space(7.0);
-        if ui.available_width() > 820.0 {
+        if ui.available_width() >= 950.0 {
             let width = ui.available_width();
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
-                    egui::vec2(width - 335.0, 350.0),
+                    egui::vec2(width - 335.0, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| self.events(ui),
                 );
@@ -358,64 +425,110 @@ impl Planner {
     }
 
     fn events(&mut self, ui: &mut egui::Ui) {
-        card(PANEL, 10).show(ui, |ui| {
+        card(PANEL, 4).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Timeline events").strong().size(15.0));
             if self.project.nodes.is_empty() {
-                ui.colored_label(
-                    MUTED,
-                    "Add a camera cut or a sequence action at the playhead.",
-                );
+                ui.vertical_centered(|ui| {
+                    ui.add_space(20.0);
+                    ui.heading("No events yet");
+                    ui.colored_label(
+                        MUTED,
+                        "Use Add Action to place a camera cut, replay jump, or recording action.",
+                    );
+                    ui.add_space(20.0);
+                });
                 return;
             }
             let rows: Vec<_> = self.project.nodes.keys().copied().collect();
             let selected = self.node.as_ref().and_then(|node| node.source);
             let mut click = None;
+            paint_row(
+                ui,
+                ["Frame", "Timecode", "Action", "Description"],
+                SURFACE,
+                TEXT,
+                &[],
+            );
+            let row_height = 26.0;
+            let height =
+                (rows.len() as f32 * (row_height + ui.spacing().item_spacing.y)).min(300.0);
             egui::ScrollArea::vertical()
                 .id_salt("events")
-                .max_height(316.0)
-                .show_rows(ui, 39.0, rows.len(), |ui, range| {
+                .max_height(height)
+                .min_scrolled_height(height)
+                .show_rows(ui, row_height, rows.len(), |ui, range| {
                     for index in range {
                         let frame = rows[index];
                         let node = &self.project.nodes[&frame];
-                        let (kind, detail, tint) = match &node.event {
+                        let kind = node_kind(&node.event);
+                        let detail = match &node.event {
                             Event::Cut { car, target } => {
                                 let car = self.status.snapshot.as_ref().map_or_else(
                                     || format!("Car {car}"),
                                     |snap| driver_label(snap, *car),
                                 );
-                                (
-                                    if matches!(target, Target::Group(_)) {
-                                        "Group"
-                                    } else {
-                                        "Cut"
-                                    },
-                                    format!("{} · {car}", target.label()),
-                                    AMBER,
-                                )
+                                format!("{car} · {}", target.label())
                             }
-                            Event::Skip => (
-                                "Jump",
-                                self.project.skip_destination(frame).map_or_else(
-                                    || "Needs a later enabled action".into(),
-                                    |to| format!("To frame {to} · {}", time_code(to)),
-                                ),
-                                BLUE,
+                            Event::Skip => self.project.skip_destination(frame).map_or_else(
+                                || "No later enabled action".into(),
+                                |to| format!("To frame {to} · {}", time_code(to)),
                             ),
-                            Event::StartRecording => ("Record", "Start Recording".into(), DANGER),
-                            Event::StopRecording => ("Record", "Stop Recording".into(), DANGER),
+                            Event::StartRecording => "Begin capture".into(),
+                            Event::StopRecording => "End capture".into(),
                         };
                         let selected = selected == Some(frame);
                         let active = self.status.active_node == Some(frame);
-                        let response = row(
+                        let invalid = match &node.event {
+                            Event::Cut { car, target } => self.cut_issue(*car, target).is_some(),
+                            Event::Skip => self.project.skip_destination(frame).is_none(),
+                            _ => false,
+                        };
+                        let mut flags = Vec::with_capacity(3);
+                        if active {
+                            flags.push(("Active", GREEN));
+                        }
+                        if !node.enabled {
+                            flags.push(("Disabled", MUTED));
+                        }
+                        if invalid {
+                            flags.push(("Check", AMBER));
+                        }
+                        let action = if kind == NodeKind::Jump {
+                            "Jump"
+                        } else {
+                            kind.label()
+                        };
+                        let columns: [&str; 4] =
+                            [&frame.to_string(), &time_code(frame), action, &detail];
+                        let response = paint_row(
                             ui,
-                            frame,
-                            kind,
-                            &detail,
-                            if node.enabled { tint } else { MUTED },
-                            selected,
-                            active,
+                            columns,
+                            if selected { SELECTED } else { PANEL },
+                            if node.enabled || selected {
+                                TEXT
+                            } else {
+                                MUTED
+                            },
+                            &flags,
                         );
+                        let summary = format!(
+                            "Frame {frame} · {} · {detail} {}",
+                            kind.label(),
+                            flags
+                                .iter()
+                                .map(|(label, _)| *label)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                selected,
+                                &summary,
+                            )
+                        });
+                        let response = response.on_hover_text(summary);
                         if response.clicked() {
                             click = Some((frame, response.double_clicked()));
                         }
@@ -430,6 +543,42 @@ impl Planner {
         });
     }
 
+    fn cut_issue(&self, car: u16, target: &Target) -> Option<&'static str> {
+        let snap = self
+            .status
+            .snapshot
+            .as_ref()
+            .filter(|snap| snap.session.replay)?;
+        if !snap
+            .session
+            .drivers
+            .iter()
+            .any(|driver| driver.raw_number == car)
+        {
+            return Some("Driver unavailable in this replay");
+        }
+        let missing = |name: &str| {
+            !snap
+                .session
+                .cameras
+                .iter()
+                .any(|camera| camera.name == name)
+        };
+        match target {
+            Target::Camera(name) if missing(name) => Some("Camera unavailable in this replay"),
+            Target::Group(name)
+                if self
+                    .project
+                    .groups
+                    .get(name)
+                    .is_none_or(|group| group.cameras.iter().any(|name| missing(name))) =>
+            {
+                Some("Camera group contains an unavailable camera")
+            }
+            _ => None,
+        }
+    }
+
     fn new_node(&mut self, kind: NodeKind) {
         self.node = Some(NodeDraft {
             source: None,
@@ -442,24 +591,26 @@ impl Planner {
     }
 
     fn select_node(&mut self, frame: Frame) {
-        if let Some(node) = self.project.nodes.get(&frame) {
-            let (car, target, kind) = match &node.event {
-                Event::Cut { car, target } => (*car, target.clone(), NodeKind::Cut),
-                Event::Skip => (0, Target::Camera(String::new()), NodeKind::Jump),
-                Event::StartRecording => {
-                    (0, Target::Camera(String::new()), NodeKind::StartRecording)
-                }
-                Event::StopRecording => (0, Target::Camera(String::new()), NodeKind::StopRecording),
-            };
-            self.node = Some(NodeDraft {
-                source: Some(frame),
-                frame,
-                enabled: node.enabled,
-                kind,
-                car,
-                target,
-            });
-        }
+        self.node = self
+            .project
+            .nodes
+            .get(&frame)
+            .map(|node| saved_draft(frame, node));
+    }
+
+    pub(super) fn node_has_changes(&self) -> bool {
+        self.node.as_ref().is_some_and(|draft| {
+            draft
+                .source
+                .and_then(|frame| {
+                    self.project
+                        .nodes
+                        .get(&frame)
+                        .map(|node| saved_draft(frame, node))
+                })
+                .as_ref()
+                != Some(draft)
+        })
     }
 
     fn preview_node(&mut self, frame: Frame) {
@@ -519,17 +670,49 @@ impl Planner {
                 } else {
                     ui.colored_label(MUTED, "This action runs in Run with recording mode.");
                 }
-                ui.add_space(5.0);
+                if draft.kind == NodeKind::Cut
+                    && let Some(issue) = self.cut_issue(draft.car, &draft.target)
+                {
+                    ui.colored_label(AMBER, issue);
+                }
+                let duplicate = draft.source != Some(draft.frame)
+                    && self.project.nodes.contains_key(&draft.frame);
+                if duplicate {
+                    ui.colored_label(DANGER, "Frame already used. Choose another frame.");
+                }
+                let changed = draft
+                    .source
+                    .and_then(|frame| {
+                        self.project
+                            .nodes
+                            .get(&frame)
+                            .map(|node| saved_draft(frame, node))
+                    })
+                    .as_ref()
+                    != Some(&draft);
+                if changed && draft.source.is_some() {
+                    ui.colored_label(AMBER, "Unapplied event changes");
+                }
                 ui.horizontal_wrapped(|ui| {
                     let label = if draft.source.is_some() {
                         "Apply changes"
                     } else {
                         "Add event"
                     };
-                    if ui.add(primary(label)).clicked() && self.save_node(&draft) {
+                    if ui
+                        .add_enabled(!duplicate && changed, primary(label))
+                        .clicked()
+                        && self.save_node(&draft)
+                    {
                         draft.source = Some(draft.frame);
                     }
                     if let Some(frame) = draft.source {
+                        if changed
+                            && ui.button("Revert").clicked()
+                            && let Some(node) = self.project.nodes.get(&frame)
+                        {
+                            draft = saved_draft(frame, node);
+                        }
                         if ui
                             .add_enabled(self.replay_ready(), egui::Button::new("Go to event"))
                             .clicked()
@@ -633,7 +816,7 @@ impl Planner {
         }
     }
 
-    fn save_node(&mut self, draft: &NodeDraft) -> bool {
+    pub(super) fn save_node(&mut self, draft: &NodeDraft) -> bool {
         if draft.source != Some(draft.frame) && self.project.nodes.contains_key(&draft.frame) {
             self.error = Some(format!("Frame {} already has an event", draft.frame));
             return false;
@@ -671,27 +854,45 @@ impl Planner {
     }
 
     pub(super) fn groups(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Camera groups");
-            if ui
-                .add_enabled(!self.status.running, primary("+  New group"))
-                .clicked()
-            {
-                self.group = Some(GroupDraft {
-                    source: None,
-                    name: String::new(),
-                    cameras: vec![self.current_camera().unwrap_or_default()],
-                    interval: Interval::DEFAULT_FIXED,
-                    order: CameraOrder::Sequential,
-                });
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
+        let width = ui.available_width();
+        if width >= 780.0 {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(190.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| self.group_list(ui),
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width - 198.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| self.group_editor(ui),
+                );
+            });
+        } else {
+            self.group_list(ui);
+            ui.add_space(4.0);
+            self.group_editor(ui);
+        }
+        if let Some((group, member)) = &self.status.rotation {
+            ui.add_space(5.0);
+            badge(ui, &self.rotation_label(group, *member), BLUE);
+        }
+    }
+
+    fn group_list(&mut self, ui: &mut egui::Ui) {
+        card(PANEL, 9).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Camera Groups").strong());
+            ui.separator();
             for (name, group) in &self.project.groups {
                 let selected =
                     self.group.as_ref().and_then(|draft| draft.source.as_ref()) == Some(name);
+                let label = format!("{name} ({})", group.cameras.len());
                 if ui
-                    .selectable_label(selected, format!("{name} · {}", group.cameras.len()))
+                    .add_sized(
+                        [ui.available_width(), 25.0],
+                        egui::Button::selectable(selected, label),
+                    )
                     .clicked()
                 {
                     self.group = Some(GroupDraft {
@@ -699,136 +900,200 @@ impl Planner {
                         name: name.clone(),
                         cameras: group.cameras.clone(),
                         interval: group.interval,
+                        other_interval: match group.interval {
+                            Interval::Fixed { .. } => Interval::DEFAULT_RANDOM,
+                            Interval::Random { .. } => Interval::DEFAULT_FIXED,
+                        },
                         order: group.order,
                     });
                 }
             }
+            if ui
+                .add_enabled(!self.status.running, egui::Button::new("+ New Group"))
+                .clicked()
+            {
+                self.group = Some(GroupDraft {
+                    source: None,
+                    name: String::new(),
+                    cameras: vec![self.current_camera().unwrap_or_default()],
+                    interval: Interval::DEFAULT_FIXED,
+                    other_interval: Interval::DEFAULT_RANDOM,
+                    order: CameraOrder::Sequential,
+                });
+            }
         });
-        if let Some(mut draft) = self.group.take() {
+    }
+
+    fn group_editor(&mut self, ui: &mut egui::Ui) {
+        card(PANEL, 10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some(mut draft) = self.group.take() else {
+                ui.label(RichText::new("Group editor").strong());
+                ui.colored_label(MUTED, "Select a camera group or create one.");
+                return;
+            };
             let mut keep = true;
-            card(PANEL, 14).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add_enabled_ui(!self.status.running, |ui| {
-                    ui.label("Group name");
+            ui.label(RichText::new(draft.source.as_ref().map_or_else(|| "New camera group".to_owned(), |name| format!("Group · {name}"))).strong());
+            ui.separator();
+            ui.add_enabled_ui(!self.status.running, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Name");
                     ui.text_edit_singleline(&mut draft.name);
-                    ui.horizontal_wrapped(|ui| {
-                        let random = matches!(draft.interval, Interval::Random { .. });
-                        if ui.radio(!random, "Fixed interval").clicked() && random {
-                            draft.interval = Interval::DEFAULT_FIXED;
-                        }
-                        if ui.radio(random, "Random interval").clicked() && !random {
-                            draft.interval = Interval::DEFAULT_RANDOM;
-                        }
+                });
+                let width = ui.available_width();
+                if width >= 680.0 {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(width - 298.0, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| self.group_members(ui, &mut draft));
+                        ui.allocate_ui_with_layout(egui::vec2(290.0, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| Self::rotation_settings(ui, &mut draft));
                     });
-                    ui.horizontal_wrapped(|ui| match &mut draft.interval {
-                        Interval::Fixed { seconds } => {
-                            ui.label("Wait");
-                            ui.add(egui::DragValue::new(seconds)
-                                .range(MIN_CAMERA_INTERVAL..=MAX_FIXED_CAMERA_INTERVAL).suffix(" s"));
-                        }
-                        Interval::Random { min_seconds, max_seconds } => {
-                            ui.label("Minimum wait");
-                            ui.add(egui::DragValue::new(min_seconds)
-                                .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL).suffix(" s"));
-                            ui.label("Maximum wait");
-                            ui.add(egui::DragValue::new(max_seconds)
-                                .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL).suffix(" s"));
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Camera order");
-                        ui.radio_value(&mut draft.order, CameraOrder::Sequential, "Sequential");
-                        ui.radio_value(&mut draft.order, CameraOrder::Random, "Random");
-                    });
-                    ui.colored_label(MUTED, "The group starts with the first camera. Random order avoids immediate repeats.");
-                    let mut change = None;
-                    let len = draft.cameras.len();
-                    for (idx, camera) in draft.cameras.iter_mut().enumerate() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.monospace(format!("{:02}", idx + 1));
-                            if let Some(snap) = &self.status.snapshot {
-                                egui::ComboBox::from_id_salt(("group member", idx))
-                                    .selected_text(if camera.is_empty() {
-                                        "Choose camera"
-                                    } else {
-                                        camera.as_str()
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        for view in &snap.session.cameras {
-                                            ui.selectable_value(
-                                                camera,
-                                                view.name.clone(),
-                                                &view.name,
-                                            );
-                                        }
-                                    });
-                            } else {
-                                ui.text_edit_singleline(camera);
-                            }
-                            for (label, other) in [
-                                ("Up", idx.checked_sub(1)),
-                                ("Down", (idx + 1 < len).then_some(idx + 1)),
-                            ] {
-                                if ui
-                                    .add_enabled(other.is_some(), egui::Button::new(label))
-                                    .clicked()
-                                {
-                                    change = Some((idx, other));
-                                }
-                            }
-                            if ui.small_button("Remove").clicked() {
-                                change = Some((idx, None));
-                            }
-                        });
+                } else {
+                    self.group_members(ui, &mut draft);
+                    Self::rotation_settings(ui, &mut draft);
+                }
+                let used: Vec<_> = draft.source.as_ref().into_iter().flat_map(|name| {
+                    self.project.nodes.iter().filter_map(move |(&frame, node)| {
+                        matches!(&node.event, Event::Cut { target: Target::Group(group), .. } if group == name).then_some(frame)
+                    })
+                }).collect();
+                let valid = draft.interval.validate().is_ok() && !draft.name.trim().is_empty()
+                    && !draft.cameras.is_empty() && draft.cameras.iter().all(|name| !name.trim().is_empty());
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(valid, primary("Save Group")).clicked() && self.save_group(&mut draft) {
+                        self.notice = Some("Camera group saved".into());
                     }
-                    match change {
-                        Some((idx, Some(other))) => draft.cameras.swap(idx, other),
-                        Some((idx, None)) => {
-                            draft.cameras.remove(idx);
-                        }
-                        None => {}
+                    if let Some(name) = &draft.source
+                        && ui.add_enabled(used.is_empty(), egui::Button::new(RichText::new("Delete Group").color(DANGER))).clicked()
+                    {
+                        self.project.groups.remove(name);
+                        self.mark_dirty();
+                        keep = false;
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("+  Camera").clicked() {
-                            draft
-                                .cameras
-                                .push(self.current_camera().unwrap_or_default());
-                        }
-                        if ui.add(primary("Save group")).clicked() && self.save_group(&mut draft) {
-                            self.notice = Some("Camera group saved".into());
-                        }
-                        if let Some(name) = &draft.source
-                            && ui
-                                .button(RichText::new("Delete group").color(DANGER))
-                                .clicked()
-                        {
-                            if self.project.nodes.values().any(|node| {
-                                matches!(&node.event, Event::Cut {
-                                target: Target::Group(group), ..
-                            } if group == name)
-                            }) {
-                                self.error = Some(
-                                    "Change or delete cuts using this group before deleting it"
-                                        .into(),
-                                );
-                            } else {
-                                self.project.groups.remove(name);
-                                self.mark_dirty();
-                                keep = false;
-                            }
-                        }
-                    });
+                    if !used.is_empty() {
+                        let frames = used.iter().take(5).map(|frame| frame.to_string()).collect::<Vec<_>>().join(", ");
+                        let suffix = if used.len() > 5 { format!(" and {} more", used.len() - 5) } else { String::new() };
+                        ui.colored_label(MUTED, format!("Used by cuts at frames {frames}{suffix}."));
+                    }
                 });
             });
-            if keep {
-                self.group = Some(draft);
+            if keep { self.group = Some(draft); }
+        });
+    }
+
+    fn group_members(&mut self, ui: &mut egui::Ui, draft: &mut GroupDraft) {
+        card(BACKGROUND, 8).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("Cameras ({})", draft.cameras.len())).strong());
+            let mut change = None;
+            let len = draft.cameras.len();
+            for (idx, camera) in draft.cameras.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(format!("{:02}", idx + 1));
+                    if let Some(snap) = &self.status.snapshot {
+                        egui::ComboBox::from_id_salt(("group member", idx))
+                            .selected_text(if camera.is_empty() {
+                                "Choose camera"
+                            } else {
+                                camera.as_str()
+                            })
+                            .show_ui(ui, |ui| {
+                                for view in &snap.session.cameras {
+                                    ui.selectable_value(camera, view.name.clone(), &view.name);
+                                }
+                            });
+                    } else {
+                        ui.text_edit_singleline(camera);
+                    }
+                    for (label, other) in [
+                        ("Up", idx.checked_sub(1)),
+                        ("Down", (idx + 1 < len).then_some(idx + 1)),
+                    ] {
+                        if ui
+                            .add_enabled(other.is_some(), egui::Button::new(label))
+                            .clicked()
+                        {
+                            change = Some((idx, other));
+                        }
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        change = Some((idx, None));
+                    }
+                });
             }
-        } else {
+            match change {
+                Some((idx, Some(other))) => draft.cameras.swap(idx, other),
+                Some((idx, None)) => {
+                    draft.cameras.remove(idx);
+                }
+                None => {}
+            }
+
+            if ui.button("+ Add Camera").clicked() {
+                draft
+                    .cameras
+                    .push(self.current_camera().unwrap_or_default());
+            }
+        });
+    }
+
+    fn rotation_settings(ui: &mut egui::Ui, draft: &mut GroupDraft) {
+        card(BACKGROUND, 8).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Rotation Timing").strong());
+            ui.horizontal_wrapped(|ui| {
+                let random = matches!(draft.interval, Interval::Random { .. });
+                if ui.radio(!random, "Fixed interval").clicked() && random {
+                    std::mem::swap(&mut draft.interval, &mut draft.other_interval);
+                }
+                if ui.radio(random, "Random interval").clicked() && !random {
+                    std::mem::swap(&mut draft.interval, &mut draft.other_interval);
+                }
+            });
+            ui.horizontal_wrapped(|ui| match &mut draft.interval {
+                Interval::Fixed { seconds } => {
+                    ui.label("Wait");
+                    ui.add(
+                        egui::DragValue::new(seconds)
+                            .range(MIN_CAMERA_INTERVAL..=MAX_FIXED_CAMERA_INTERVAL)
+                            .suffix(" s"),
+                    );
+                }
+                Interval::Random {
+                    min_seconds,
+                    max_seconds,
+                } => {
+                    ui.label("Minimum wait");
+                    ui.add(
+                        egui::DragValue::new(min_seconds)
+                            .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL)
+                            .suffix(" s"),
+                    );
+                    ui.label("Maximum wait");
+                    ui.add(
+                        egui::DragValue::new(max_seconds)
+                            .range(MIN_CAMERA_INTERVAL..=MAX_RANDOM_CAMERA_INTERVAL)
+                            .suffix(" s"),
+                    );
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Camera order");
+                ui.radio_value(&mut draft.order, CameraOrder::Sequential, "Sequential");
+                ui.radio_value(&mut draft.order, CameraOrder::Random, "Random");
+            });
             ui.colored_label(
                 MUTED,
-                "Create a group to rotate through cameras from a single cut.",
+                "The group starts with the first camera. Random order avoids immediate repeats.",
             );
-        }
+
+            if let Err(error) = draft.interval.validate() {
+                ui.colored_label(DANGER, error);
+            }
+        });
     }
 
     fn save_group(&mut self, draft: &mut GroupDraft) -> bool {
@@ -911,71 +1176,105 @@ fn sorted_drivers<'a>(
     drivers
 }
 
-fn row(
+fn node_kind(event: &Event) -> NodeKind {
+    match event {
+        Event::Cut { .. } => NodeKind::Cut,
+        Event::Skip => NodeKind::Jump,
+        Event::StartRecording => NodeKind::StartRecording,
+        Event::StopRecording => NodeKind::StopRecording,
+    }
+}
+
+fn saved_draft(frame: Frame, node: &Node) -> NodeDraft {
+    let (car, target) = match &node.event {
+        Event::Cut { car, target } => (*car, target.clone()),
+        _ => (0, Target::Camera(String::new())),
+    };
+    NodeDraft {
+        source: Some(frame),
+        frame,
+        enabled: node.enabled,
+        kind: node_kind(&node.event),
+        car,
+        target,
+    }
+}
+
+fn speed_label(speed: Speed) -> String {
+    match (speed.value, speed.slow) {
+        (0, _) => "Paused".into(),
+        (value, true) => format!("Slow {value}"),
+        (value, false) => format!("{value}×"),
+    }
+}
+
+fn paint_row(
     ui: &mut egui::Ui,
-    frame: Frame,
-    kind: &str,
-    detail: &str,
-    tint: Color32,
-    selected: bool,
-    active: bool,
+    columns: [&str; 4],
+    background: Color32,
+    color: Color32,
+    flags: &[(&str, Color32)],
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 39.0), egui::Sense::click());
+    let header = background == SURFACE;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 26.0),
+        if header {
+            egui::Sense::hover()
+        } else {
+            egui::Sense::click()
+        },
+    );
     let painter = ui.painter_at(rect);
-    let bg = if selected {
-        Color32::from_rgb(66, 49, 35)
-    } else if response.hovered() {
+    let fill = if !header && response.hovered() && background == PANEL {
         SURFACE
     } else {
-        PANEL
+        background
     };
-    painter.rect_filled(rect, 5.0, bg);
-    if active || selected {
-        painter.rect_filled(
-            egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
-            2.0,
-            if active { GREEN } else { tint },
+    painter.rect_filled(rect, 3.0, fill);
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            3.0,
+            egui::Stroke::new(1.0, BLUE),
+            egui::StrokeKind::Inside,
         );
     }
-    let x = rect.left() + 11.0;
-    let y = rect.center().y;
-    painter.text(
-        egui::pos2(x, y - 7.0),
-        egui::Align2::LEFT_CENTER,
-        time_code(frame),
-        egui::FontId::monospace(13.0),
-        TEXT,
-    );
-    painter.text(
-        egui::pos2(x, y + 8.0),
-        egui::Align2::LEFT_CENTER,
-        frame,
-        egui::FontId::monospace(10.0),
-        MUTED,
-    );
-    painter.text(
-        egui::pos2(x + 89.0, y),
-        egui::Align2::LEFT_CENTER,
-        kind,
-        egui::FontId::proportional(13.0),
-        tint,
-    );
-    painter.text(
-        egui::pos2(x + 145.0, y),
-        egui::Align2::LEFT_CENTER,
-        detail,
-        egui::FontId::proportional(14.0),
-        TEXT,
-    );
-    let response = response.on_hover_text(detail);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            selected,
-            format!("Frame {frame}, {kind}, {detail}"),
-        )
-    });
+    let right = rect.right() - 5.0;
+    let left = rect.left() + 6.0;
+    let mut boundary = right;
+    for &(flag, tint) in flags.iter().rev() {
+        let galley = painter.layout_no_wrap(flag.into(), egui::FontId::proportional(10.0), tint);
+        let width = galley.size().x + 8.0;
+        boundary -= width;
+        let chip = egui::Rect::from_min_size(
+            egui::pos2(boundary, rect.center().y - 8.0),
+            egui::vec2(width, 16.0),
+        );
+        painter.rect_filled(chip, 3.0, BACKGROUND);
+        painter.galley(chip.center() - galley.size() / 2.0, galley, tint);
+        boundary -= 4.0;
+    }
+    let starts = [left, left + 71.0, left + 175.0, left + 275.0];
+    for (index, text) in columns.into_iter().enumerate() {
+        let font = if !header && index < 2 {
+            egui::FontId::monospace(12.0)
+        } else {
+            egui::FontId::proportional(12.0)
+        };
+        let end = starts.get(index + 1).copied().unwrap_or(boundary);
+        let width = end - starts[index] - 5.0;
+        if width <= 6.0 {
+            continue;
+        }
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(starts[index], rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
     response
 }

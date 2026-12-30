@@ -12,21 +12,46 @@ use iracing_shot_planner::{
 };
 use std::{path::PathBuf, time::Duration};
 
-const BACKGROUND: Color32 = Color32::from_rgb(17, 18, 20);
-const PANEL: Color32 = Color32::from_rgb(24, 26, 29);
-const SURFACE: Color32 = Color32::from_rgb(32, 35, 39);
-const LINE: Color32 = Color32::from_rgb(52, 57, 63);
-const TEXT: Color32 = Color32::from_rgb(236, 235, 230);
-const MUTED: Color32 = Color32::from_rgb(162, 168, 176);
-const AMBER: Color32 = Color32::from_rgb(255, 188, 119);
-const BLUE: Color32 = Color32::from_rgb(150, 185, 237);
-const GREEN: Color32 = Color32::from_rgb(142, 203, 174);
-const DANGER: Color32 = Color32::from_rgb(255, 153, 145);
+const BACKGROUND: Color32 = Color32::from_rgb(16, 24, 39);
+const PANEL: Color32 = Color32::from_rgb(25, 38, 58);
+const SURFACE: Color32 = Color32::from_rgb(32, 49, 72);
+const LINE: Color32 = Color32::from_rgb(52, 68, 92);
+const TEXT: Color32 = Color32::from_rgb(243, 246, 251);
+const MUTED: Color32 = Color32::from_rgb(170, 184, 205);
+const AMBER: Color32 = Color32::from_rgb(247, 189, 96);
+const BLUE: Color32 = Color32::from_rgb(119, 171, 255);
+const GREEN: Color32 = Color32::from_rgb(102, 213, 145);
+const DANGER: Color32 = Color32::from_rgb(255, 126, 143);
+
+const ACCENT: Color32 = Color32::from_rgb(41, 103, 219);
+const SELECTED: Color32 = Color32::from_rgb(30, 75, 149);
+const RECORD: Color32 = Color32::from_rgb(180, 35, 57);
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Sequence,
     Groups,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Navigate {
+    #[default]
+    Lap,
+    Session,
+    Driver,
+    Event,
+}
+
+impl Navigate {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Lap => "Lap",
+            Self::Session => "Session",
+            Self::Driver => "Driver",
+            Self::Event => "Event",
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -64,7 +89,7 @@ impl NodeKind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct NodeDraft {
     source: Option<Frame>,
     frame: Frame,
@@ -80,6 +105,7 @@ struct GroupDraft {
     name: String,
     cameras: Vec<String>,
     interval: Interval,
+    other_interval: Interval,
     order: CameraOrder,
 }
 
@@ -93,6 +119,7 @@ pub struct Planner {
     status: Status,
     dirty: bool,
     seen_session: Option<u64>,
+    live_seen: bool,
     tab: Tab,
     node: Option<NodeDraft>,
     group: Option<GroupDraft>,
@@ -102,10 +129,14 @@ pub struct Planner {
     shortcut_entry: Option<(bool, String)>,
     obs_test_id: u64,
     seek: Option<Frame>,
+    navigate: Navigate,
+    obs_test_pending: bool,
+    reveal_obs_password: bool,
     notice: Option<String>,
     error: Option<String>,
     confirmation: Option<&'static str>,
     close_after: bool,
+    close_after_save: bool,
 }
 
 impl Planner {
@@ -130,6 +161,7 @@ impl Planner {
             },
             dirty: false,
             seen_session: None,
+            live_seen: false,
             tab: Tab::Sequence,
             node: None,
             group: None,
@@ -139,10 +171,14 @@ impl Planner {
             shortcut_entry: None,
             obs_test_id: 0,
             seek: None,
+            navigate: Navigate::Lap,
+            obs_test_pending: false,
+            reveal_obs_password: false,
             notice,
             error: None,
             confirmation: None,
             close_after: false,
+            close_after_save: false,
         };
         if demo {
             state.open_demo();
@@ -184,11 +220,13 @@ impl Planner {
         self.status = status;
         if changed_source {
             self.seen_session = None;
+            self.live_seen = false;
         }
+        self.live_seen |= !self.status.demo && self.status.snapshot.is_some();
         if changed_source && self.status.demo && !self.dirty {
             self.open_demo();
         }
-        if self.status.demo || self.dirty {
+        if self.status.demo || self.dirty || self.node_has_changes() {
             return;
         }
         let Some(session) = self.status.snapshot.as_ref().map(|snap| &snap.session) else {
@@ -306,72 +344,66 @@ impl Planner {
     }
 
     fn change_tab(&mut self, tab: Tab) {
-        self.tab = tab;
+        if self.tab != tab {
+            self.shortcut_capture = None;
+            self.reveal_obs_password = false;
+            self.tab = tab;
+        }
+        if tab == Tab::Settings && self.settings_edit.is_none() {
+            self.settings_edit = Some(self.settings.clone());
+        }
     }
 
     fn heading(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("SHOT PLANNER")
-                    .strong()
-                    .size(19.0)
-                    .color(AMBER),
-            );
-            ui.separator();
-            ui.label(RichText::new("iRacing replay editor").color(MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let settings = ui.add_enabled(
-                    !self.status.running && self.status.recording.is_none(),
-                    egui::Button::new("Settings"),
-                );
-                if settings.clicked() {
-                    self.settings_edit = Some(self.settings.clone());
+            ui.menu_button("File", |ui| {
+                for (label, action) in [("New project", "new"), ("Open project…", "open")] {
+                    if ui.button(label).clicked() {
+                        self.file_action_or_error(action);
+                        ui.close();
+                    }
                 }
-                ui.menu_button("Project", |ui| {
-                    if ui.button("New project").clicked() {
-                        self.file_action_or_error("new");
-                        ui.close();
-                    }
-                    if ui.button("Open project…").clicked() {
-                        self.file_action_or_error("open");
-                        ui.close();
-                    }
-                    if ui.button("Import legacy timeline…").clicked() {
-                        self.file_action_or_error("import");
-                        ui.close();
-                    }
-                    if ui.button("Save").clicked() {
-                        self.save_current();
-                        ui.close();
-                    }
-                    if ui.button("Save as…").clicked() {
-                        self.open_file(FileTask::SaveAs);
-                        ui.close();
-                    }
-                });
-            });
-        });
-    }
-
-    fn source_strip(&mut self, ui: &mut egui::Ui) {
-        let snap = self.status.snapshot.clone();
-        ui.horizontal_wrapped(|ui| {
-            let (state, tint) = match &snap {
-                Some(snap) if !snap.session.replay => ("Live session", DANGER),
-                _ if self.status.demo => ("Demo replay", BLUE),
-                Some(_) => ("iRacing connected", GREEN),
-                None => ("Waiting for iRacing", AMBER),
-            };
-            ui.colored_label(tint, state);
-            if let Some(snap) = &snap {
                 ui.separator();
-                ui.label(&snap.session.name);
-                if let Some(id) = snap.session.id {
-                    ui.label(
-                        RichText::new(format!("#{id} · Session {}", snap.session_number + 1))
-                            .color(MUTED),
-                    );
+                if ui
+                    .add(egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                    .clicked()
+                {
+                    self.save_current();
+                    ui.close();
                 }
+                if ui
+                    .add(egui::Button::new("Save as…").shortcut_text("Ctrl+Shift+S"))
+                    .clicked()
+                {
+                    self.open_file(FileTask::SaveAs);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Import legacy timeline…").clicked() {
+                    self.file_action_or_error("import");
+                    ui.close();
+                }
+            });
+            ui.separator();
+            let marker = if self.dirty { " *" } else { "" };
+            ui.add(
+                egui::Label::new(RichText::new(format!("{}{marker}", self.project.title)).strong())
+                    .truncate(),
+            )
+            .on_hover_text(&self.project.title);
+            let snap = self.status.snapshot.as_ref();
+            let (state, tint) = match snap {
+                _ if self.status.demo => ("Demo mode", BLUE),
+                Some(snap) if !snap.session.replay => ("Live session", AMBER),
+                Some(_) => ("Connected · Saved replay", GREEN),
+                None if self.live_seen => ("Not connected", AMBER),
+                None => ("Waiting for saved replay", AMBER),
+            };
+            badge(ui, state, tint);
+            if let Some(snap) = snap
+                && !self.status.demo
+            {
+                ui.label(RichText::new(&snap.session.name).color(MUTED));
             }
             if cfg!(windows)
                 && ui
@@ -385,8 +417,9 @@ impl Planner {
                     )
                     .clicked()
             {
-                if self.dirty {
-                    self.error = Some("Save your project before switching replay sources".into());
+                if self.dirty || self.node_has_changes() {
+                    self.error =
+                        Some("Save or discard your edits before switching replay sources".into());
                 } else {
                     self.send(Intent::Connect {
                         demo: !self.status.demo,
@@ -394,41 +427,96 @@ impl Planner {
                 }
             }
         });
-    }
-
-    fn footer(&self, ui: &mut egui::Ui) {
+        ui.separator();
         ui.horizontal_wrapped(|ui| {
-            let (text, color) =
-                if let Some(error) = self.error.as_ref().or(self.status.error.as_ref()) {
-                    (error.as_str(), DANGER)
-                } else if self.status.waiting {
-                    ("Waiting for replay seek…", AMBER)
-                } else if let Some(recording) = self.status.recording {
-                    (recording, DANGER)
-                } else if self.status.running {
-                    ("Sequence running", GREEN)
-                } else if self.dirty {
-                    ("Unsaved project changes", AMBER)
-                } else if let Some(notice) = &self.notice {
-                    (notice.as_str(), MUTED)
-                } else if !self.replay_ready() {
-                    ("Open a saved replay in iRacing to enable transport", MUTED)
-                } else {
-                    ("Ready", MUTED)
-                };
-            ui.colored_label(color, text);
-            if let Some((group, member)) = &self.status.rotation {
-                ui.separator();
-                ui.colored_label(AMBER, format!("{group} · Camera {}", member + 1));
+            for (tab, label) in [
+                (Tab::Sequence, "Sequence"),
+                (Tab::Groups, "Camera Groups"),
+                (Tab::Settings, "Settings"),
+            ] {
+                let available =
+                    tab != Tab::Settings || !self.status.running && self.status.recording.is_none();
+                let button = egui::Button::selectable(self.tab == tab, label);
+                if ui.add_enabled(available, button).clicked() {
+                    self.change_tab(tab);
+                }
             }
         });
     }
 
+    fn footer(&self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let playing = self
+                .status
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| snap.speed.value != 0);
+            let (state, tint) = if self.status.waiting {
+                ("Waiting for replay seek", AMBER)
+            } else if self.status.running {
+                ("Sequence running", BLUE)
+            } else if playing {
+                ("Playing", BLUE)
+            } else if self.replay_ready() {
+                ("Paused", MUTED)
+            } else {
+                ("Offline editing", MUTED)
+            };
+            badge(ui, state, tint);
+            if self.status.snapshot.is_some() {
+                ui.monospace(format!("Frame {}", self.frame()));
+            }
+            if let Some(recording) = self.status.recording {
+                let (label, tint) = match recording {
+                    "OBS recording" => ("OBS · Recording confirmed", GREEN),
+                    "ShadowPlay recording requested" => {
+                        ("ShadowPlay · Shortcut sent, unconfirmed", AMBER)
+                    }
+                    "iRacing recording shortcut sent" => {
+                        ("iRacing · Shortcut sent, unconfirmed", AMBER)
+                    }
+                    "iRacing recording" => ("iRacing · Recording confirmed", GREEN),
+                    _ => (recording, AMBER),
+                };
+                badge(ui, label, tint);
+            }
+            if let Some((group, member)) = &self.status.rotation {
+                badge(ui, &self.rotation_label(group, *member), BLUE);
+            }
+            if let Some(error) = self.error.as_ref().or(self.status.error.as_ref()) {
+                ui.colored_label(DANGER, error);
+            } else if let Some(notice) = &self.notice {
+                ui.colored_label(MUTED, notice);
+            }
+        });
+    }
+
+    fn rotation_label(&self, group: &str, member: usize) -> String {
+        self.project
+            .groups
+            .get(group)
+            .and_then(|entry| entry.cameras.get(member).map(|camera| (entry, camera)))
+            .map_or_else(
+                || format!("{group} · Camera {}", member + 1),
+                |(entry, camera)| {
+                    format!(
+                        "{group} · {camera} ({} of {})",
+                        member + 1,
+                        entry.cameras.len()
+                    )
+                },
+            )
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.settings_edit.is_some() || self.file.is_some() || self.confirmation.is_some() {
+        if self.tab == Tab::Settings || self.file.is_some() || self.confirmation.is_some() {
             return;
         }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::S)) {
+        if ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::S)
+        }) {
+            self.open_file(FileTask::SaveAs);
+        } else if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::S)) {
             self.save_current();
         }
         if ctx.wants_keyboard_input() || !self.replay_ready() {
@@ -463,51 +551,36 @@ impl eframe::App for Planner {
         self.receive_status();
         self.keyboard(ctx);
         let close_requested = ctx.input(|input| input.viewport().close_requested());
-        if close_requested && self.dirty && !self.close_after {
+        if close_requested && (self.dirty || self.node_has_changes()) && !self.close_after {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirmation = Some("close");
+            if !self.close_after_save {
+                self.confirmation = Some("close");
+            }
         }
 
         egui::TopBottomPanel::top("menu")
-            .frame(panel_frame(PANEL, 14))
+            .frame(panel_frame(PANEL, 8))
             .show(ctx, |ui| self.heading(ui));
         egui::TopBottomPanel::bottom("status")
-            .frame(panel_frame(PANEL, 10))
+            .frame(panel_frame(PANEL, 6))
             .show(ctx, |ui| self.footer(ui));
         egui::CentralPanel::default()
-            .frame(panel_frame(BACKGROUND, 16))
+            .frame(panel_frame(BACKGROUND, 10))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt("main scroll")
-                    .show(ui, |ui| {
-                        self.source_strip(ui);
-                        ui.add_space(12.0);
-                        self.transport_bar(ui);
-                        ui.add_space(16.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(self.tab == Tab::Sequence, "Sequence")
-                                .clicked()
-                            {
-                                self.change_tab(Tab::Sequence);
-                            }
-                            if ui
-                                .selectable_label(self.tab == Tab::Groups, "Camera groups")
-                                .clicked()
-                            {
-                                self.change_tab(Tab::Groups);
-                            }
-                        });
-                        ui.add_space(10.0);
-                        match self.tab {
-                            Tab::Sequence => self.sequence(ui),
-                            Tab::Groups => self.groups(ui),
+                    .id_salt(("workspace", self.tab as u8))
+                    .show(ui, |ui| match self.tab {
+                        Tab::Sequence => {
+                            self.transport_bar(ui);
+                            ui.add_space(4.0);
+                            self.sequence(ui);
                         }
+                        Tab::Groups => self.groups(ui),
+                        Tab::Settings => self.settings_page(ui),
                     });
             });
 
         self.file_dialog(ctx);
-        self.settings_dialog(ctx);
         self.confirmation_dialog(ctx);
         if let Some(rect) = ctx.input(|input| input.viewport().inner_rect)
             && rect.width() >= 570.0
@@ -546,7 +619,7 @@ fn panel_frame(color: Color32, margin: i8) -> egui::Frame {
 
 fn card(color: Color32, margin: i8) -> egui::Frame {
     panel_frame(color, margin)
-        .corner_radius(8)
+        .corner_radius(4)
         .stroke(egui::Stroke::new(1.0, LINE))
 }
 
@@ -559,25 +632,58 @@ fn configure_style(ctx: &egui::Context) {
     visual.override_text_color = Some(TEXT);
     visual.widgets.inactive.weak_bg_fill = SURFACE;
     visual.widgets.inactive.bg_fill = SURFACE;
-    visual.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 52, 59);
-    visual.selection.bg_fill = Color32::from_rgb(76, 57, 42);
-    visual.selection.stroke = egui::Stroke::new(1.0, AMBER);
+    visual.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 65, 95);
+    visual.widgets.hovered.bg_fill = visual.widgets.hovered.weak_bg_fill;
+    visual.widgets.hovered.fg_stroke.color = TEXT;
+    visual.widgets.active.fg_stroke.color = TEXT;
+    visual.widgets.active.bg_stroke = egui::Stroke::new(1.0, BLUE);
+    visual.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, LINE);
+    visual.widgets.inactive.fg_stroke.color = TEXT;
+    visual.widgets.open.bg_fill = SURFACE;
+    visual.widgets.open.bg_stroke = egui::Stroke::new(1.0, LINE);
+    visual.selection.bg_fill = SELECTED;
+    visual.selection.stroke = egui::Stroke::new(1.0, BLUE);
     ctx.set_visuals(visual);
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style.spacing.interact_size.y = 30.0;
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.interact_size.y = 27.0;
+        for widget in [
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+            &mut style.visuals.widgets.open,
+        ] {
+            widget.corner_radius = 4.into();
+        }
     });
 }
 
 fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).strong().color(BACKGROUND)).fill(AMBER)
+    egui::Button::new(RichText::new(text).strong().color(TEXT)).fill(ACCENT)
+}
+
+fn badge(ui: &mut egui::Ui, label: &str, tint: Color32) {
+    egui::Frame::new()
+        .fill(tint.gamma_multiply(0.10))
+        .stroke(egui::Stroke::new(1.0, tint.gamma_multiply(0.55)))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).small().strong().color(tint));
+        });
 }
 
 fn time_code(frame: Frame) -> String {
     let fps = iracing_shot_planner::domain::REPLAY_FPS;
     let seconds = frame / fps;
-    format!("{:02}:{:02}.{:02}", seconds / 60, seconds % 60, frame % fps)
+    format!(
+        "{:02}:{:02}:{:02}.{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        frame % fps
+    )
 }
 
 fn driver_label(snap: &Snapshot, car: u16) -> String {

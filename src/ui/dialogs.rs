@@ -13,7 +13,7 @@ impl Planner {
     pub(super) fn file_action_or_error(&mut self, action: &'static str) {
         if self.status.running || self.status.recording.is_some() {
             self.error = Some("Stop the sequence and recorder before switching projects".into());
-        } else if self.dirty {
+        } else if self.dirty || self.node_has_changes() {
             self.confirmation = Some(action);
         } else {
             self.file_action(action);
@@ -111,12 +111,18 @@ impl Planner {
                     close = self.apply_file_dialog(&mut dialog);
                 }
                 if ui.button("Cancel").clicked() {
+                    self.close_after_save = false;
                     close = true;
                 }
             });
         });
         if !close && !modal.should_close() {
             self.file = Some(dialog);
+        } else if self.close_after_save {
+            self.close_after_save = false;
+            if close && !self.dirty && !self.node_has_changes() {
+                self.finish_close(ctx);
+            }
         }
     }
 
@@ -184,26 +190,41 @@ impl Planner {
                 ui.heading("Clear timeline events?");
                 ui.label("This removes every action in the current project.");
             } else {
-                ui.heading("Discard unsaved changes?");
-                ui.label("Save the current project before continuing to keep your edits.");
+                ui.heading(if action == "close" {
+                    "Save changes before closing?"
+                } else {
+                    "Discard unsaved changes?"
+                });
+                ui.label(if action == "close" {
+                    "Save the project and any unapplied event edits before closing."
+                } else {
+                    "Save the current project before continuing to keep your edits."
+                });
+                if let Some(error) = &self.error {
+                    ui.colored_label(DANGER, error);
+                }
             }
             ui.horizontal(|ui| {
                 let label = if action == "clear" {
                     "Clear timeline"
+                } else if action == "close" {
+                    "Don't Save"
                 } else {
                     "Discard changes"
                 };
                 if ui.button(RichText::new(label).color(DANGER)).clicked() {
                     close = true;
                     if action == "close" {
-                        self.close_after = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        self.finish_close(ctx);
                     } else {
                         self.file_action(action);
                     }
                 }
                 if ui.button("Cancel").clicked() {
                     close = true;
+                }
+                if action == "close" && ui.add(primary("Save")).clicked() {
+                    close = self.save_before_close(ctx);
                 }
             });
         });
@@ -212,7 +233,35 @@ impl Planner {
         }
     }
 
-    pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
+    fn finish_close(&mut self, ctx: &egui::Context) {
+        self.close_after = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn save_before_close(&mut self, ctx: &egui::Context) -> bool {
+        if self.node_has_changes()
+            && let Some(mut draft) = self.node.clone()
+        {
+            if !self.save_node(&draft) {
+                return false;
+            }
+            draft.source = Some(draft.frame);
+            self.node = Some(draft);
+        }
+        if let Some(path) = self.project_path.clone() {
+            if self.dirty && !self.save(path) {
+                return false;
+            }
+            self.finish_close(ctx);
+        } else {
+            self.close_after_save = true;
+            self.open_file(FileTask::SaveAs);
+        }
+        true
+    }
+
+    pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let Some(mut draft) = self.settings_edit.take() else {
             return;
         };
@@ -252,22 +301,142 @@ impl Planner {
             }
         }
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 50.0).clamp(320.0, 510.0));
-            ui.heading("Settings");
-            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 155.0).max(230.0)).show(ui, |ui| {
-                ui.label(RichText::new("Recording").strong());
-                egui::ComboBox::from_id_salt("recorder").selected_text(draft.recorder.label()).show_ui(ui, |ui| {
-                    for mode in Recorder::ALL {
-                        if ui.selectable_value(&mut draft.recorder, mode, mode.label()).changed() {
-                            self.shortcut_capture = None;
-                            self.shortcut_entry = None;
-                            self.obs_test_id = self.obs_test_id.wrapping_add(1);
-                        }
-                    }
+        let available = !self.status.running && self.status.recording.is_none();
+        if !available {
+            ui.colored_label(
+                AMBER,
+                "Pause the sequence and stop capture to edit settings.",
+            );
+        }
+        ui.add_enabled_ui(available, |ui| {
+            let width = ui.available_width();
+            if width >= 760.0 {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(230.0, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.recorder_selector(ui, &mut draft),
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width - 238.0, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.recorder_panel(ui, &mut draft),
+                    );
                 });
+            } else {
+                self.recorder_selector(ui, &mut draft);
+                self.recorder_panel(ui, &mut draft);
+            }
+            card(PANEL, 10).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Workspace").strong());
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut draft.always_on_top, "Keep on top");
+                    ui.checkbox(&mut draft.show_inactive, "Show inactive drivers");
+                    ui.checkbox(&mut draft.sort_by_position, "Sort drivers by race position");
+                    ui.checkbox(&mut draft.show_ruler, "Show ruler");
+                    ui.checkbox(&mut draft.show_capture, "Show recording controls");
+                    ui.checkbox(&mut draft.show_search, "Show replay navigation");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(
+                        &mut draft.hide_ui_recording,
+                        "Hide simulator UI during recording",
+                    );
+                    ui.checkbox(
+                        &mut draft.hide_ui_playback,
+                        "Hide simulator UI during preview",
+                    );
+                });
+            });
+            if let Some(error) = &self.error {
+                ui.colored_label(DANGER, error);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(self.shortcut_entry.is_none(), primary("Save settings"))
+                    .clicked()
+                {
+                    if let Err(error) =
+                        storage::save_settings(&self.root.join("settings.json"), &draft)
+                    {
+                        self.error = Some(format!("Saving settings: {error}"));
+                    } else {
+                        self.settings = draft.clone();
+                        self.sync_preview();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                            if draft.always_on_top {
+                                egui::WindowLevel::AlwaysOnTop
+                            } else {
+                                egui::WindowLevel::Normal
+                            },
+                        ));
+                        self.notice = Some("Settings saved".into());
+                        self.error = None;
+                        close = true;
+                    }
+                }
+                if ui.button("Restore defaults").clicked() {
+                    let size = draft.window_size;
+                    draft = Settings {
+                        window_size: size,
+                        ..Settings::default()
+                    };
+                    self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                    self.obs_test_pending = false;
+                    self.reveal_obs_password = false;
+                    self.shortcut_capture = None;
+                    self.shortcut_entry = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.obs_test_id = self.obs_test_id.wrapping_add(1);
+            self.obs_test_pending = false;
+            self.reveal_obs_password = false;
+            self.shortcut_capture = None;
+            self.shortcut_entry = None;
+            self.change_tab(Tab::Sequence);
+        } else {
+            self.settings_edit = Some(draft);
+        }
+    }
+
+    fn recorder_selector(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
+        card(PANEL, 10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Recording Integration").strong());
+            ui.separator();
+            for mode in Recorder::ALL {
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 26.0],
+                        egui::Button::selectable(draft.recorder == mode, mode.label()),
+                    )
+                    .clicked()
+                {
+                    draft.recorder = mode;
+                    self.shortcut_capture = None;
+                    self.shortcut_entry = None;
+                    self.obs_test_pending = false;
+                    self.reveal_obs_password = false;
+                    self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                }
+            }
+        });
+    }
+
+    fn recorder_panel(&mut self, ui: &mut egui::Ui, draft: &mut Settings) {
+        card(PANEL, 10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(draft.recorder.label()).strong());
+            ui.separator();
                 match draft.recorder {
-                    Recorder::Obs => ui.colored_label(MUTED, "Enable the WebSocket server in OBS under Tools → WebSocket Server Settings."),
+                    Recorder::Obs => ui.colored_label(MUTED, "In OBS, enable WebSocket Server Settings from the Tools menu."),
                     Recorder::InSim => ui.colored_label(MUTED, "Enable video and screen capture in iRacing, then restart the simulator."),
                     Recorder::ShadowPlay => ui.colored_label(MUTED, "Assign the same shortcut as your NVIDIA recording toggle, or set separate bindings if your recorder supports them."),
                     Recorder::None => ui.colored_label(MUTED, "Choose a recording method to use Run with recording."),
@@ -281,25 +450,34 @@ impl Planner {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("OBS password");
                         edited |= ui.add(egui::TextEdit::singleline(&mut draft.obs.password)
-                            .password(true).hint_text("If required")).changed();
+                            .desired_width(180.0).password(!self.reveal_obs_password).hint_text("If required")).changed();
+                        let label = if self.reveal_obs_password { "Hide" } else { "Show" };
+                        if ui.button(label).on_hover_text("Toggle OBS password visibility").clicked() {
+                            self.reveal_obs_password = !self.reveal_obs_password;
+                        }
                     });
                     ui.colored_label(MUTED, "Connects to OBS on this computer. The password is kept until Shot Planner closes.");
                     if edited {
                         self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                        self.obs_test_pending = false;
                     }
-                    if ui.button("Test connection").clicked() {
+                    if ui.add_enabled(!self.obs_test_pending, egui::Button::new("Test Connection")).clicked() {
                         self.obs_test_id = self.obs_test_id.wrapping_add(1);
                         self.send(Intent::TestObs { id: self.obs_test_id, settings: draft.obs.clone() });
+                        self.obs_test_pending = self.error.is_none();
                     }
+
                     if let Some((id, result)) = &self.status.obs_test
                         && *id == self.obs_test_id
                     {
+                        self.obs_test_pending = false;
                         match result {
-                            Ok(()) => ui.colored_label(MUTED, "Connected to OBS WebSocket."),
-                            Err(error) => ui.colored_label(DANGER, error),
-                        };
+                            Ok(()) => badge(ui, "Connected to OBS WebSocket", GREEN),
+                            Err(error) => { ui.colored_label(DANGER, error); }
+                        }
                     }
                 }
+                    if self.obs_test_pending { badge(ui, "Connecting to OBS", AMBER); }
                 if draft.recorder == Recorder::InSim
                     && ui.checkbox(&mut draft.native_hotkeys, "Use recording hotkeys instead of SDK commands").changed()
                 {
@@ -365,50 +543,7 @@ impl Planner {
                         ui.colored_label(AMBER, "Start and stop share a shortcut. Use this with a recorder toggle binding.");
                     }
                 }
-                ui.checkbox(&mut draft.hide_ui_recording, "Hide simulator UI during recording");
-                ui.checkbox(&mut draft.hide_ui_playback, "Hide simulator UI during preview");
-                ui.separator();
-                ui.label(RichText::new("Workspace").strong());
-                ui.checkbox(&mut draft.show_inactive, "Show inactive drivers");
-                ui.checkbox(&mut draft.sort_by_position, "Sort drivers by race position");
-                ui.checkbox(&mut draft.always_on_top, "Keep window on top");
-                ui.checkbox(&mut draft.show_ruler, "Show visual timeline");
-                ui.checkbox(&mut draft.show_capture, "Show recording controls");
-                ui.checkbox(&mut draft.show_search, "Show lap and session navigation");
-            });
-            if let Some(error) = &self.error { ui.colored_label(DANGER, error); }
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(self.shortcut_entry.is_none(), primary("Save settings")).clicked() {
-                    if let Err(error) = storage::save_settings(&self.root.join("settings.json"), &draft) {
-                        self.error = Some(format!("Saving settings: {error}"));
-                    } else {
-                        self.settings = draft.clone();
-                        self.sync_preview();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if draft.always_on_top {
-                            egui::WindowLevel::AlwaysOnTop
-                        } else { egui::WindowLevel::Normal }));
-                        self.notice = Some("Settings saved".into());
-                        self.error = None;
-                        close = true;
-                    }
-                }
-                if ui.button("Restore defaults").clicked() {
-                    let size = draft.window_size;
-                    draft = Settings { window_size: size, ..Settings::default() };
-                    self.obs_test_id = self.obs_test_id.wrapping_add(1);
-                    self.shortcut_capture = None;
-                    self.shortcut_entry = None;
-                }
-                if ui.button("Cancel").clicked() { close = true; }
-            });
         });
-        if close || modal.should_close() {
-            self.obs_test_id = self.obs_test_id.wrapping_add(1);
-            self.shortcut_capture = None;
-            self.shortcut_entry = None;
-        } else {
-            self.settings_edit = Some(draft);
-        }
     }
 }
 
