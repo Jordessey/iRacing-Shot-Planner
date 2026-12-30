@@ -1,7 +1,8 @@
 use iracing_shot_planner::{
     backend::{Command, Speed},
     domain::{
-        CameraOrder, Event, Group, Interval, Node, Project, Recorder, Settings, Shortcut, Target,
+        CameraOrder, Event, Group, Interval, Node, ObsSettings, Project, Recorder, Settings,
+        Shortcut, Target,
     },
     engine::{Effect, Engine},
     storage,
@@ -245,9 +246,9 @@ fn project_and_hotkeys_round_trip_and_invalid_updates_keep_prior_saves() {
         key: "F12".into(),
     };
     let settings = Settings {
-        recorder: Recorder::Obs,
-        start: Some(key.clone()),
-        stop: Some(key.clone()),
+        recorder: Recorder::ShadowPlay,
+        shadowplay_start: Some(key.clone()),
+        shadowplay_stop: Some(key.clone()),
         ..Settings::default()
     };
     let path = dir.path().join("settings.json");
@@ -257,14 +258,17 @@ fn project_and_hotkeys_round_trip_and_invalid_updates_keep_prior_saves() {
     assert_eq!(restored.recording_shortcut(false).unwrap(), &key);
     assert_eq!(key.virtual_key().unwrap(), 0x7b);
     let invalid = Settings {
-        start: Some(Shortcut {
+        shadowplay_start: Some(Shortcut {
             key: "Delete".into(),
             ..key
         }),
         ..restored
     };
     assert!(storage::save_settings(&path, &invalid).is_err());
-    assert_eq!(storage::load_settings(&path).unwrap().start, settings.start);
+    assert_eq!(
+        storage::load_settings(&path).unwrap().shadowplay_start,
+        settings.shadowplay_start
+    );
 }
 
 #[test]
@@ -532,10 +536,8 @@ fn shadowplay_f22_binding_survives_saving_and_stays_separate_from_obs() {
     );
     assert_eq!(restored.recording_shortcut(false).unwrap().label(), "F22");
     restored.recorder = Recorder::Obs;
-    assert_eq!(
-        restored.recording_shortcut(true).unwrap().label(),
-        "Ctrl+Shift+R"
-    );
+    assert!(restored.recording_shortcut(true).is_err());
+    assert!(restored.shortcut_bindings().is_none());
 }
 
 #[test]
@@ -563,4 +565,30 @@ fn v010_project_without_camera_order_and_old_settings_still_load() {
     .unwrap();
     let config = storage::load_settings(&settings_path).unwrap();
     assert_eq!(config.recording_shortcut(true).unwrap().label(), "Alt+F9");
+}
+
+#[test]
+fn obs_settings_migrate_from_hotkeys_and_save_the_port_without_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(
+        &path,
+        r#"{"recorder":"obs","start":{"key":"R"},"stop":{"key":"R"}}"#,
+    )
+    .unwrap();
+    let mut settings = storage::load_settings(&path).unwrap();
+    assert_eq!(settings.recorder, Recorder::Obs);
+    assert_eq!(settings.obs.port, 4455);
+    assert!(settings.shortcut_bindings().is_none());
+    settings.obs = ObsSettings {
+        port: 4567,
+        password: "fixture-only".into(),
+    };
+    storage::save_settings(&path, &settings).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("fixture-only") && !text.contains("password"));
+    let loaded = storage::load_settings(&path).unwrap();
+    assert_eq!(loaded.obs.port, 4567);
+    assert!(loaded.obs.password.is_empty());
+    assert!(!format!("{settings:?}").contains("fixture-only"));
 }

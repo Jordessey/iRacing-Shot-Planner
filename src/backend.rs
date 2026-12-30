@@ -94,6 +94,7 @@ pub trait Replay: Send {
 
     fn recording_ready(&mut self, config: &Settings, snapshot: &Snapshot) -> Result<(), String> {
         match config.recorder {
+            Recorder::Obs => Err("OBS uses the WebSocket recorder".into()),
             Recorder::None => Err("Choose a recording method in Settings".into()),
             Recorder::InSim if !snapshot.native_available => {
                 Err("Enable video and screen capture in iRacing and restart the simulator".into())

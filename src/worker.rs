@@ -1,8 +1,9 @@
 //! Serializes simulator operations and keeps automation off the UI thread.
 use crate::{
     backend::{Command, Demo, Replay, Snapshot, Speed, checked_seek},
-    domain::{Event, Frame, Project, Recorder, Settings, Target},
+    domain::{Event, Frame, ObsSettings, Project, Recorder, Settings, Target},
     engine::{Effect, Engine},
+    obs::ObsSession,
 };
 use std::{
     sync::{
@@ -34,6 +35,10 @@ pub enum Intent {
         project: Project,
         settings: Settings,
     },
+    TestObs {
+        id: u64,
+        settings: ObsSettings,
+    },
     Stop,
     StopCapture,
 }
@@ -48,6 +53,7 @@ pub struct Status {
     pub active_node: Option<Frame>,
     pub rotation: Option<(String, usize)>,
     pub error: Option<String>,
+    pub obs_test: Option<(u64, Result<(), String>)>,
 }
 
 pub struct Worker {
@@ -119,6 +125,7 @@ enum Capture {
     Stopping(Instant),
     StopUnconfirmed,
     External(Settings),
+    SimulatedObs,
 }
 
 struct Preview {
@@ -133,6 +140,7 @@ struct Controller {
     run: Option<Run>,
     preview: Option<Preview>,
     capture: Option<Capture>,
+    obs: Option<ObsSession>,
     prior_ui: Option<bool>,
     auto_preview: Option<(Project, Settings)>,
     preview_updated: bool,
@@ -157,6 +165,7 @@ fn run(rx: Receiver<Intent>, shared: Arc<Mutex<Status>>, demo: bool) {
         run: None,
         preview: None,
         capture: None,
+        obs: None,
         prior_ui: None,
         auto_preview: None,
         preview_updated: false,
@@ -216,13 +225,13 @@ impl Controller {
             Some(Capture::Native) => Some("iRacing recording"),
             Some(Capture::Stopping(_)) => Some("Stopping iRacing capture"),
             Some(Capture::StopUnconfirmed) => Some("iRacing capture stop unconfirmed"),
+            Some(Capture::SimulatedObs) => Some("Simulated recording"),
             Some(Capture::External(_)) if self.status.demo => Some("Simulated recording"),
             Some(Capture::External(settings)) => Some(match settings.recorder {
-                Recorder::Obs => "OBS recording requested",
                 Recorder::ShadowPlay => "ShadowPlay recording requested",
                 _ => "iRacing recording shortcut sent",
             }),
-            None => None,
+            None => self.obs.as_ref().and_then(ObsSession::recording_label),
         };
         *shared
             .lock()
@@ -251,9 +260,15 @@ impl Controller {
                 self.preview_updated = true;
                 return Ok(());
             }
+            Intent::TestObs { id, settings } => {
+                let result =
+                    ObsSession::connect(settings).and_then(|mut obs| obs.is_active().map(|_| ()));
+                self.status.obs_test = Some((id, result));
+                return Ok(());
+            }
             Intent::Connect { demo } => {
                 self.stop(now, self.run.is_some())?;
-                if self.capture.is_some() {
+                if self.has_capture() {
                     return Err("Wait for capture to stop before switching replay sources".into());
                 }
                 #[cfg(not(windows))]
@@ -366,12 +381,19 @@ impl Controller {
         if record && !engine.has_recording_start() {
             return Err("Add an enabled Start Recording event at or after the playhead".into());
         }
-        if self.capture.is_some() {
+        if self.has_capture() {
             return Err("Stop the current recording before starting another sequence".into());
         }
-        if record {
-            self.replay.recording_ready(&settings, snap)?;
-        }
+        let obs = if record && settings.recorder == Recorder::Obs && !self.status.demo {
+            let mut session = ObsSession::connect(settings.obs.clone())?;
+            session.require_idle()?;
+            Some(session)
+        } else {
+            if record && settings.recorder != Recorder::Obs {
+                self.replay.recording_ready(&settings, snap)?;
+            }
+            None
+        };
         self.stop(now, false)?;
 
         if !follow && (record && settings.hide_ui_recording || !record && settings.hide_ui_playback)
@@ -382,9 +404,10 @@ impl Controller {
             self.replay.send(&Command::UiHidden(true))?;
             self.prior_ui = Some(state & 8 != 0);
         }
+        self.obs = obs;
         self.run = Some(Run {
             engine,
-            start_deadline: now + START_TIMEOUT,
+            start_deadline: now.max(Instant::now()) + START_TIMEOUT,
             started: follow,
             recording: record.then_some(settings),
         });
@@ -395,6 +418,15 @@ impl Controller {
             return Err(error);
         }
         Ok(())
+    }
+
+    fn has_capture(&self) -> bool {
+        self.capture.is_some()
+            || self
+                .obs
+                .as_ref()
+                .and_then(ObsSession::recording_label)
+                .is_some()
     }
 
     fn start_capture(
@@ -410,6 +442,17 @@ impl Controller {
             Some(_) => return Ok(()),
             None => {}
         }
+        if settings.recorder == Recorder::Obs {
+            if self.status.demo {
+                self.capture = Some(Capture::SimulatedObs);
+                return Ok(());
+            }
+            return self
+                .obs
+                .as_mut()
+                .ok_or("OBS WebSocket is disconnected")?
+                .start();
+        }
         self.replay.recording_ready(&settings, snap)?;
         if settings.recorder == Recorder::InSim && !settings.native_hotkeys {
             self.replay.send(&Command::NativeCapture(true))?;
@@ -423,6 +466,9 @@ impl Controller {
     }
 
     fn stop_capture(&mut self, now: Instant) -> Result<(), String> {
+        if let Some(obs) = &mut self.obs {
+            obs.stop()?;
+        }
         match &self.capture {
             Some(Capture::Starting(_) | Capture::Native | Capture::StopUnconfirmed) => {
                 self.replay.send(&Command::NativeCapture(false))?;
@@ -436,6 +482,7 @@ impl Controller {
                     .external_capture(settings.recording_shortcut(false)?)?;
                 self.capture = None;
             }
+            Some(Capture::SimulatedObs) => self.capture = None,
             _ => {}
         }
         Ok(())
@@ -456,6 +503,9 @@ impl Controller {
             Ok(())
         };
         let stopped = self.stop_capture(now);
+        if stopped.is_ok() {
+            self.obs = None;
+        }
         let restored = if let Some(hidden) = self.prior_ui
             && self
                 .status
@@ -506,6 +556,11 @@ impl Controller {
             }
             self.stop(now, false)?;
             return Ok(());
+        }
+        if let Some(obs) = &mut self.obs
+            && obs.refresh(now)?
+        {
+            self.report("OBS ended recording outside Shot Planner".into());
         }
         match self.capture {
             Some(Capture::Starting(_)) if snap.native_active => {
@@ -637,6 +692,76 @@ mod tests {
     }
 
     #[test]
+    fn recording_timeline_starts_and_stops_obs_over_websocket() {
+        use crate::{
+            domain::Node,
+            obs::tests::{mock_obs, status},
+        };
+        use serde_json::json;
+
+        let (obs, server) = mock_obs(vec![
+            ("GetRecordStatus", 100, status(false)),
+            ("GetRecordStatus", 100, status(false)),
+            ("StartRecord", 100, serde_json::Value::Null),
+            ("GetRecordStatus", 100, status(true)),
+            ("GetRecordStatus", 100, status(true)),
+            ("StopRecord", 100, json!({"outputPath": "timeline.mkv"})),
+            ("GetRecordStatus", 100, status(false)),
+        ]);
+        let now = Instant::now();
+        let mut backend = Demo::default();
+        let snapshot = backend.poll(now).unwrap().unwrap();
+        let mut worker = Controller {
+            replay: Box::new(backend),
+            status: Status {
+                snapshot: Some(snapshot.clone()),
+                ..Default::default()
+            },
+            run: None,
+            preview: None,
+            capture: None,
+            obs: None,
+            prior_ui: None,
+            auto_preview: None,
+            preview_updated: false,
+        };
+        let mut project = Project::default();
+        project.nodes.insert(
+            1,
+            Node {
+                enabled: true,
+                event: Event::StartRecording,
+            },
+        );
+        project.nodes.insert(
+            20,
+            Node {
+                enabled: true,
+                event: Event::StopRecording,
+            },
+        );
+        let settings = Settings {
+            recorder: Recorder::Obs,
+            obs,
+            ..Default::default()
+        };
+        worker
+            .start(project, settings, true, false, &snapshot, now)
+            .unwrap();
+        assert!(!worker.has_capture());
+        worker.poll(now + Duration::from_millis(100)).unwrap();
+        assert_eq!(
+            worker.obs.as_ref().unwrap().recording_label(),
+            Some("OBS recording")
+        );
+        worker.poll(now + Duration::from_millis(400)).unwrap();
+        assert!(!worker.has_capture());
+        assert!(worker.run.is_some());
+        assert_eq!(worker.status.snapshot.as_ref().unwrap().speed, Speed::PLAY);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn disconnect_stops_the_external_recorder_using_the_saved_stop_binding() {
         let now = Instant::now();
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -650,11 +775,11 @@ mod tests {
         let default = Settings::default();
         let stop = Shortcut {
             key: "F10".into(),
-            ..default.stop.unwrap()
+            ..default.shadowplay_stop.unwrap()
         };
         let settings = Settings {
-            recorder: Recorder::Obs,
-            stop: Some(stop.clone()),
+            recorder: Recorder::ShadowPlay,
+            shadowplay_stop: Some(stop.clone()),
             ..Settings::default()
         };
         let mut worker = Controller {
@@ -666,6 +791,7 @@ mod tests {
             run: None,
             preview: None,
             capture: Some(Capture::External(settings)),
+            obs: None,
             prior_ui: Some(false),
             auto_preview: None,
             preview_updated: false,

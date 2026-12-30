@@ -37,16 +37,16 @@ On Windows, the default data directory is `%LOCALAPPDATA%/iRacing Shot Planner`.
 ## Configure capture
 
 - **iRacing capture.** Enable video and screen capture in the simulator and restart it if needed. Select **iRacing capture** in Settings. SDK commands are the default. To use key bindings instead, enable **Use recording hotkeys instead of SDK commands** and capture Start and Stop. iRacing must receive those keys. Footage is saved under `Documents/iRacing/videos`.
-- **OBS Studio.** Set global Start and Stop Recording hotkeys in OBS. Choose **OBS Studio** in Shot Planner and use **Record shortcut** for each binding. Press the combination and save. The default is Ctrl+Shift+R for both.
+- **OBS Studio.** In OBS 28 or newer, go to **Tools → WebSocket Server Settings** and enable the WebSocket server. Select **OBS Studio** in Shot Planner, enter the OBS port (default `4455`) and password if required, then click **Test connection** and save. Shot Planner connects to OBS on the same computer. It saves the port and keeps the password in memory until the app closes.
 - **NVIDIA ShadowPlay.** Enable recording in the NVIDIA overlay. Choose **NVIDIA ShadowPlay** in Shot Planner and record the matching shortcut. If NVIDIA intercepts the keypress, click **Type shortcut**, enter the binding (for example, `F21`), and click **Apply shortcut**. For a toggle, set the same key for Start and Stop, then save settings. The default is Alt+F9 for both.
 
-From **Sequence action**, add **Start Recording** and **Stop Recording** at the frames where you want the capture to begin and end. Rewind before Start Recording and select **Run with recording**. A stop event ends capture while replay playback and camera changes continue. The toolbar can still stop capture manually. Stopping the sequence, closing the app, or losing the replay connection attempts to stop capture as cleanup. External recorder status reports that Shot Planner sent the requested shortcut.
+From **Sequence action**, add **Start Recording** and **Stop Recording** at the frames where you want the capture to begin and end. Rewind before Start Recording and select **Run with recording**. A stop event ends capture while replay playback and camera changes continue. The toolbar can still stop capture manually. Stopping the sequence, closing the app, or losing the replay connection attempts to stop capture as cleanup. OBS status is confirmed over WebSocket. Shortcut-based recorder status reports that Shot Planner sent the requested shortcut.
 
 ## Build an installer and draft a release
 
-GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.2`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.3`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
-To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.2 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.3 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
 
 ## Windows acceptance checks
 
@@ -54,7 +54,7 @@ The Linux demo, automated tests, and Windows cross-target checks exercise differ
 
 1. Open a saved replay and connect. Check the driver list, a custom camera, exact frame seek, and lap/session navigation. Open another replay and verify that it loads its corresponding project.
 2. Preview a single four-camera group using playback from both Shot Planner and iRacing. Verify sequential wrapping and random selection, then test a jump to a later action. Check the visible destination and repeat from an intermediate frame. Replay spooling can delay seeks. If iRacing fails to confirm a long seek, disable replay spooling for editing and restart the simulator. This can limit replay size for live sessions.
-3. Add explicit Start and Stop Recording events. Test native iRacing recording, OBS with different start and stop bindings, and ShadowPlay with F22 for both. Check the files and verify that playback continues after the stop action.
+3. Add explicit Start and Stop Recording events. Test native iRacing recording, OBS with WebSocket enabled, and ShadowPlay with F22 for both. Check the files and verify that playback continues after the stop action.
 4. Compare release-build CPU and memory with the original director on the same Windows host, replay, and recorder settings before claiming a performance improvement.
 
 See the [architecture and source analysis](docs/DESIGN.md) and [feature checklist](docs/FEATURES.md). The original WPF reference is MIT-licensed, copyright Ashley Kendall. The Windows protocol fields were cross-checked against [pyirsdk](https://github.com/kutu/pyirsdk/blob/master/irsdk.py).

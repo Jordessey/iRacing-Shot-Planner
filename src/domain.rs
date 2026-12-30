@@ -278,12 +278,36 @@ impl Shortcut {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ObsSettings {
+    pub port: u16,
+    #[serde(skip)]
+    pub password: String,
+}
+
+impl Default for ObsSettings {
+    fn default() -> Self {
+        Self {
+            port: 4455,
+            password: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ObsSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ObsSettings")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub recorder: Recorder,
-    pub start: Option<Shortcut>,
-    pub stop: Option<Shortcut>,
+    pub obs: ObsSettings,
     pub shadowplay_start: Option<Shortcut>,
     pub shadowplay_stop: Option<Shortcut>,
     pub native_start: Option<Shortcut>,
@@ -302,13 +326,6 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let hotkey = Shortcut {
-            ctrl: true,
-            shift: true,
-            alt: false,
-            win: false,
-            key: "R".into(),
-        };
         let shadowplay = Shortcut {
             ctrl: false,
             shift: false,
@@ -318,8 +335,7 @@ impl Default for Settings {
         };
         Self {
             recorder: Recorder::None,
-            start: Some(hotkey.clone()),
-            stop: Some(hotkey),
+            obs: ObsSettings::default(),
             shadowplay_start: Some(shadowplay.clone()),
             shadowplay_stop: Some(shadowplay),
             native_start: None,
@@ -340,9 +356,10 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
+        if self.obs.port == 0 {
+            return Err("OBS WebSocket port must be between 1 and 65535".into());
+        }
         for shortcut in [
-            &self.start,
-            &self.stop,
             &self.shadowplay_start,
             &self.shadowplay_stop,
             &self.native_start,
@@ -365,7 +382,6 @@ impl Settings {
 
     pub fn shortcut_bindings(&mut self) -> Option<(&mut Option<Shortcut>, &mut Option<Shortcut>)> {
         match self.recorder {
-            Recorder::Obs => Some((&mut self.start, &mut self.stop)),
             Recorder::ShadowPlay => Some((&mut self.shadowplay_start, &mut self.shadowplay_stop)),
             Recorder::InSim if self.native_hotkeys => {
                 Some((&mut self.native_start, &mut self.native_stop))
@@ -376,7 +392,6 @@ impl Settings {
 
     pub fn recording_shortcut(&self, start: bool) -> Result<&Shortcut, String> {
         let (on, off) = match self.recorder {
-            Recorder::Obs => (&self.start, &self.stop),
             Recorder::ShadowPlay => (&self.shadowplay_start, &self.shadowplay_stop),
             Recorder::InSim if self.native_hotkeys => (&self.native_start, &self.native_stop),
             _ => return Err("The selected recorder uses no shortcut".into()),

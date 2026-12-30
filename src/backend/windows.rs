@@ -293,7 +293,6 @@ impl Replay for WindowsReplay {
 
     fn external_ready(&mut self, recorder: Recorder) -> Result<(), String> {
         let executables: &[&str] = match recorder {
-            Recorder::Obs => &["obs64.exe"],
             Recorder::ShadowPlay => &["nvsphelper64.exe", "NVIDIA Share.exe", "NVIDIA Overlay.exe"],
             _ => return Err("Choose an external recording method".into()),
         };

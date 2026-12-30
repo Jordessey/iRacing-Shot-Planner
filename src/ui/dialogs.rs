@@ -262,15 +262,44 @@ impl Planner {
                         if ui.selectable_value(&mut draft.recorder, mode, mode.label()).changed() {
                             self.shortcut_capture = None;
                             self.shortcut_entry = None;
+                            self.obs_test_id = self.obs_test_id.wrapping_add(1);
                         }
                     }
                 });
                 match draft.recorder {
-                    Recorder::Obs => ui.colored_label(MUTED, "Assign matching global Start Recording and Stop Recording hotkeys in OBS."),
+                    Recorder::Obs => ui.colored_label(MUTED, "Enable the WebSocket server in OBS under Tools → WebSocket Server Settings."),
                     Recorder::InSim => ui.colored_label(MUTED, "Enable video and screen capture in iRacing, then restart the simulator."),
                     Recorder::ShadowPlay => ui.colored_label(MUTED, "Assign the same shortcut as your NVIDIA recording toggle, or set separate bindings if your recorder supports them."),
                     Recorder::None => ui.colored_label(MUTED, "Choose a recording method to use Run with recording."),
                 };
+                if draft.recorder == Recorder::Obs {
+                    let mut edited = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("OBS WebSocket port");
+                        edited |= ui.add(egui::DragValue::new(&mut draft.obs.port).range(1..=65535)).changed();
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("OBS password");
+                        edited |= ui.add(egui::TextEdit::singleline(&mut draft.obs.password)
+                            .password(true).hint_text("If required")).changed();
+                    });
+                    ui.colored_label(MUTED, "Connects to OBS on this computer. The password is kept until Shot Planner closes.");
+                    if edited {
+                        self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                    }
+                    if ui.button("Test connection").clicked() {
+                        self.obs_test_id = self.obs_test_id.wrapping_add(1);
+                        self.send(Intent::TestObs { id: self.obs_test_id, settings: draft.obs.clone() });
+                    }
+                    if let Some((id, result)) = &self.status.obs_test
+                        && *id == self.obs_test_id
+                    {
+                        match result {
+                            Ok(()) => ui.colored_label(MUTED, "Connected to OBS WebSocket."),
+                            Err(error) => ui.colored_label(DANGER, error),
+                        };
+                    }
+                }
                 if draft.recorder == Recorder::InSim
                     && ui.checkbox(&mut draft.native_hotkeys, "Use recording hotkeys instead of SDK commands").changed()
                 {
@@ -366,6 +395,7 @@ impl Planner {
                 if ui.button("Restore defaults").clicked() {
                     let size = draft.window_size;
                     draft = Settings { window_size: size, ..Settings::default() };
+                    self.obs_test_id = self.obs_test_id.wrapping_add(1);
                     self.shortcut_capture = None;
                     self.shortcut_entry = None;
                 }
@@ -373,6 +403,7 @@ impl Planner {
             });
         });
         if close || modal.should_close() {
+            self.obs_test_id = self.obs_test_id.wrapping_add(1);
             self.shortcut_capture = None;
             self.shortcut_entry = None;
         } else {
