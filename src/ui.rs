@@ -522,7 +522,8 @@ impl Planner {
     }
 
     fn rotation_label(&self, group: &str, member: usize) -> String {
-        self.project
+        let mut label = self
+            .project
             .groups
             .get(group)
             .and_then(|entry| entry.cameras.get(member).map(|camera| (entry, camera)))
@@ -535,7 +536,11 @@ impl Planner {
                         entry.cameras.len()
                     )
                 },
-            )
+            );
+        if self.status.rotation_delayed {
+            label.push_str(" · Switch Delayed");
+        }
+        label
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {

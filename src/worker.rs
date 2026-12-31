@@ -54,6 +54,7 @@ pub struct Status {
     pub waiting: bool,
     pub active_node: Option<Frame>,
     pub rotation: Option<(String, usize)>,
+    pub rotation_delayed: bool,
     pub error: Option<String>,
     pub obs_test: Option<(u64, Result<(), String>)>,
     pub screenshot_requested: Option<Instant>,
@@ -223,6 +224,10 @@ impl Controller {
             .as_ref()
             .and_then(|run| run.engine.rotation())
             .map(|(name, index)| (name.to_owned(), index));
+        self.status.rotation_delayed = self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.engine.rotation_switch_delayed());
         self.status.recording = match &self.capture {
             Some(Capture::Starting(_)) => Some("Starting iRacing capture"),
             Some(Capture::Native) if self.status.demo => Some("Simulated recording"),
@@ -844,20 +849,18 @@ mod tests {
             .unwrap();
         controller.poll(now).unwrap();
         controller.poll(now + Duration::from_millis(4_950)).unwrap();
+        let shared = Mutex::new(Status::default());
+        let rotation_status = |controller: &mut Controller| {
+            controller.publish(&shared);
+            let status = shared.lock().unwrap();
+            let member = status.rotation.as_ref().unwrap().1;
+            (member, status.rotation_delayed)
+        };
+        assert_eq!(rotation_status(&mut controller), (0, false));
 
         *sub_camera.lock().unwrap() = Some(2);
         controller.poll(now + Duration::from_millis(5_050)).unwrap();
-        let rotation = |controller: &Controller| {
-            controller
-                .run
-                .as_ref()
-                .unwrap()
-                .engine
-                .rotation()
-                .unwrap()
-                .1
-        };
-        assert_eq!(rotation(&controller), 0);
+        assert_eq!(rotation_status(&mut controller), (0, true));
 
         controller.poll(now + Duration::from_millis(6_050)).unwrap();
         assert_eq!(
@@ -865,9 +868,9 @@ mod tests {
             Some(360)
         );
         controller.poll(now + Duration::from_millis(8_010)).unwrap();
-        assert_eq!(rotation(&controller), 0);
+        assert_eq!(rotation_status(&mut controller), (0, true));
         controller.poll(now + Duration::from_millis(8_080)).unwrap();
-        assert_eq!(rotation(&controller), 1);
+        assert_eq!(rotation_status(&mut controller), (1, false));
     }
 
     #[test]

@@ -36,6 +36,7 @@ struct Rotation {
     car: DriverFocus,
     member: usize,
     next_frame: Frame,
+    switch_delayed: bool,
 }
 
 #[derive(Debug)]
@@ -131,6 +132,12 @@ impl Engine {
             .map(|group| (group.name.as_str(), group.member))
     }
 
+    pub(crate) fn rotation_switch_delayed(&self) -> bool {
+        self.rotation
+            .as_ref()
+            .is_some_and(|rotation| rotation.switch_delayed)
+    }
+
     pub fn waiting_for_seek(&self) -> bool {
         self.pending.is_some()
     }
@@ -143,6 +150,7 @@ impl Engine {
                     .next_frame
                     .max(frame)
                     .saturating_add(SUB_CAMERA_CUT_DELAY);
+                rotation.switch_delayed = true;
             }
         }
     }
@@ -256,6 +264,7 @@ impl Engine {
                     car: cut.car,
                     member: 0,
                     next_frame: frame.saturating_add(delay_frames(group, &mut self.rng)),
+                    switch_delayed: false,
                 });
             }
         }
@@ -277,6 +286,7 @@ impl Engine {
                 _ => (rotation.member + 1) % count,
             };
             rotation.next_frame = frame.saturating_add(delay_frames(group, &mut self.rng));
+            rotation.switch_delayed = false;
             if group.cameras.len() > 1 {
                 commands.push(Effect::Replay(Command::Cut {
                     car: rotation.car,
