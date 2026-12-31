@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod single_instance;
 mod ui;
 #[cfg(any(windows, test))]
 mod updates;
@@ -35,6 +37,17 @@ fn main() -> eframe::Result {
             }
         }
     }
+    #[cfg(windows)]
+    let instance = match single_instance::Instance::claim(&root) {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            single_instance::show_startup_error(&error);
+            return Err(eframe::Error::AppCreation(Box::new(error)));
+        }
+    };
+    #[cfg(windows)]
+    let instance = &instance;
     let settings = storage::load_settings(&root.join("settings.json"));
     let (settings, notice) = match settings {
         Ok(settings) => (settings, None),
@@ -64,9 +77,12 @@ fn main() -> eframe::Result {
         "iRacing Shot Planner",
         options,
         Box::new(move |context| {
-            Ok(Box::new(ui::Planner::new(
-                context, root, settings, demo, notice,
-            )?))
+            let planner = ui::Planner::new(context, root, settings, demo, notice)?;
+            #[cfg(windows)]
+            instance
+                .register_window(context)
+                .inspect_err(single_instance::show_startup_error)?;
+            Ok(Box::new(planner))
         }),
     )
 }

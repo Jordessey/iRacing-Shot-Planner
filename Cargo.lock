@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "iracing-shot-planner"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "directories",
  "eframe",
@@ -1430,6 +1430,7 @@ dependencies = [
  "log",
  "obws",
  "rand 0.9.5",
+ "raw-window-handle",
  "semver",
  "serde",
  "serde_json",
