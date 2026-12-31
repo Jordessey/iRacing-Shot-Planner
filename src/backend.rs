@@ -95,6 +95,10 @@ pub trait Replay: Send {
     fn external_ready(&mut self, recorder: Recorder) -> Result<(), String>;
     fn external_capture(&mut self, shortcut: &Shortcut) -> Result<(), String>;
 
+    fn focus_simulator(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     fn recording_ready(&mut self, config: &Settings, snapshot: &Snapshot) -> Result<(), String> {
         match config.recorder {
             Recorder::Obs => Err("OBS uses the WebSocket recorder".into()),

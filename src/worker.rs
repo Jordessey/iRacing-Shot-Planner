@@ -402,6 +402,9 @@ impl Controller {
         } else {
             if record && settings.recorder != Recorder::Obs {
                 self.replay.recording_ready(&settings, snap)?;
+                if settings.recorder == Recorder::ShadowPlay {
+                    self.replay.focus_simulator()?;
+                }
             }
             None
         };
@@ -668,15 +671,24 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Shortcut;
+    use crate::domain::{Node, Shortcut};
 
-    struct DisconnectingReplay {
-        demo: Demo,
-        disconnected: bool,
-        external_commands: Arc<Mutex<Vec<Shortcut>>>,
+    #[derive(Debug, PartialEq, Eq)]
+    enum ReplayCall {
+        Focus,
+        Command(Command),
+        Shortcut(Shortcut),
     }
 
-    impl Replay for DisconnectingReplay {
+    #[derive(Default)]
+    struct TestReplay {
+        demo: Demo,
+        disconnected: bool,
+        focus_error: Option<&'static str>,
+        calls: Arc<Mutex<Vec<ReplayCall>>>,
+    }
+
+    impl Replay for TestReplay {
         fn poll(&mut self, now: Instant) -> Result<Option<Snapshot>, String> {
             if self.disconnected {
                 Ok(None)
@@ -686,6 +698,10 @@ mod tests {
         }
 
         fn send(&mut self, command: &Command) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(ReplayCall::Command(command.clone()));
             self.demo.send(command)
         }
 
@@ -694,20 +710,22 @@ mod tests {
         }
 
         fn external_capture(&mut self, shortcut: &Shortcut) -> Result<(), String> {
-            self.external_commands
+            self.calls
                 .lock()
                 .unwrap()
-                .push(shortcut.clone());
+                .push(ReplayCall::Shortcut(shortcut.clone()));
             Ok(())
+        }
+
+        fn focus_simulator(&mut self) -> Result<(), String> {
+            self.calls.lock().unwrap().push(ReplayCall::Focus);
+            self.focus_error.map_or(Ok(()), |error| Err(error.into()))
         }
     }
 
     #[test]
     fn recording_timeline_starts_and_stops_obs_over_websocket() {
-        use crate::{
-            domain::Node,
-            obs::tests::{mock_obs, status},
-        };
+        use crate::obs::tests::{mock_obs, status};
         use serde_json::json;
 
         let (obs, server) = mock_obs(vec![
@@ -779,13 +797,85 @@ mod tests {
     }
 
     #[test]
+    fn shadowplay_focuses_before_playback_and_waits_for_the_recording_node() {
+        let now = Instant::now();
+        let mut project = Project::default();
+        project.nodes.insert(
+            12,
+            Node {
+                enabled: true,
+                event: Event::StartRecording,
+            },
+        );
+        let settings = Settings {
+            recorder: Recorder::ShadowPlay,
+            ..Settings::default()
+        };
+
+        for focus_error in [Some("Could not focus iRacing"), None] {
+            let mut backend = TestReplay {
+                focus_error,
+                ..Default::default()
+            };
+            let snapshot = backend.poll(now).unwrap();
+            let calls = Arc::clone(&backend.calls);
+            let mut controller = Controller {
+                replay: Box::new(backend),
+                status: Status {
+                    snapshot,
+                    ..Default::default()
+                },
+                run: None,
+                preview: None,
+                capture: None,
+                obs: None,
+                prior_ui: None,
+                auto_preview: None,
+                preview_updated: false,
+            };
+            let result = controller.intent(
+                Intent::Start {
+                    project: project.clone(),
+                    settings: settings.clone(),
+                    record: true,
+                },
+                now,
+            );
+            if let Some(error) = focus_error {
+                assert_eq!(result, Err(error.into()));
+                assert_eq!(*calls.lock().unwrap(), [ReplayCall::Focus]);
+                assert!(controller.run.is_none() && !controller.has_capture());
+                continue;
+            }
+            result.unwrap();
+            controller.poll(now + Duration::from_millis(100)).unwrap();
+            assert_eq!(
+                *calls.lock().unwrap(),
+                [
+                    ReplayCall::Focus,
+                    ReplayCall::Command(Command::UiHidden(true)),
+                    ReplayCall::Command(Command::Speed(Speed::PLAY)),
+                ]
+            );
+            assert!(!controller.has_capture());
+            controller.poll(now + Duration::from_millis(250)).unwrap();
+            assert_eq!(
+                calls.lock().unwrap().last(),
+                Some(&ReplayCall::Shortcut(
+                    settings.recording_shortcut(true).unwrap().clone()
+                ))
+            );
+            assert!(controller.has_capture());
+        }
+    }
+
+    #[test]
     fn disconnect_stops_the_external_recorder_using_the_saved_stop_binding() {
         let now = Instant::now();
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut backend = DisconnectingReplay {
-            demo: Demo::default(),
-            disconnected: false,
-            external_commands: Arc::clone(&calls),
+        let mut backend = TestReplay {
+            calls: Arc::clone(&calls),
+            ..Default::default()
         };
         let snapshot = backend.poll(now).unwrap();
         backend.disconnected = true;
@@ -816,7 +906,7 @@ mod tests {
         let error = worker.poll(now).unwrap_err();
         assert!(error.contains("disconnected"));
         worker.fail(error, now);
-        assert_eq!(*calls.lock().unwrap(), [stop]);
+        assert_eq!(*calls.lock().unwrap(), [ReplayCall::Shortcut(stop)]);
         assert!(worker.capture.is_none());
         assert!(worker.prior_ui.is_none());
         assert!(worker.status.error.is_some());

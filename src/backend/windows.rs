@@ -26,7 +26,10 @@ use windows_sys::{
                 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LWIN, VK_MENU,
                 VK_SHIFT,
             },
-            WindowsAndMessaging::{HWND_BROADCAST, RegisterWindowMessageW, SendNotifyMessageW},
+            WindowsAndMessaging::{
+                FindWindowW, GetForegroundWindow, HWND_BROADCAST, IsIconic, RegisterWindowMessageW,
+                SW_RESTORE, SendNotifyMessageW, SetForegroundWindow, ShowWindowAsync,
+            },
         },
     },
     w,
@@ -305,6 +308,38 @@ impl Replay for WindowsReplay {
 
     fn external_capture(&mut self, shortcut: &Shortcut) -> Result<(), String> {
         send_shortcut(shortcut)
+    }
+
+    fn focus_simulator(&mut self) -> Result<(), String> {
+        // SAFETY: FindWindowW takes a NUL-terminated class name and an optional
+        // title. The remaining calls take opaque window handles.
+        unsafe {
+            let simulator = FindWindowW(w!("SimWinClass"), ptr::null());
+            if simulator.is_null() {
+                return Err(
+                    "Could not find the iRacing simulator window. Open a saved replay and retry."
+                        .into(),
+                );
+            }
+            let focused = || GetForegroundWindow() == simulator && IsIconic(simulator) == 0;
+            if focused() {
+                return Ok(());
+            }
+            if IsIconic(simulator) != 0 {
+                ShowWindowAsync(simulator, SW_RESTORE);
+            }
+            SetForegroundWindow(simulator);
+
+            // Windows can activate a window on another input queue asynchronously.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !focused() {
+                if Instant::now() >= deadline {
+                    return Err("Windows did not focus iRacing. Restore the iRacing window and retry Run with Recording.".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(())
     }
 }
 
