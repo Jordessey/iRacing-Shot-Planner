@@ -9,7 +9,8 @@ use std::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -27,8 +28,9 @@ use windows_sys::{
                 VK_SHIFT,
             },
             WindowsAndMessaging::{
-                FindWindowW, GetForegroundWindow, HWND_BROADCAST, IsIconic, RegisterWindowMessageW,
-                SW_RESTORE, SendNotifyMessageW, SetForegroundWindow, ShowWindowAsync,
+                FindWindowW, GA_ROOT, GetAncestor, GetClientRect, GetForegroundWindow,
+                HWND_BROADCAST, IsIconic, RegisterWindowMessageW, SW_RESTORE, SendNotifyMessageW,
+                SetCursorPos, SetForegroundWindow, ShowWindowAsync, WindowFromPoint,
             },
         },
     },
@@ -322,24 +324,47 @@ impl Replay for WindowsReplay {
                 );
             }
             let focused = || GetForegroundWindow() == simulator && IsIconic(simulator) == 0;
-            if focused() {
-                return Ok(());
-            }
-            if IsIconic(simulator) != 0 {
-                ShowWindowAsync(simulator, SW_RESTORE);
-            }
-            SetForegroundWindow(simulator);
-
-            // Windows can activate a window on another input queue asynchronously.
-            let deadline = Instant::now() + Duration::from_millis(500);
-            while !focused() {
-                if Instant::now() >= deadline {
-                    return Err("Windows did not focus iRacing. Restore the iRacing window and retry Run with Recording.".into());
+            if !focused() {
+                if IsIconic(simulator) != 0 {
+                    ShowWindowAsync(simulator, SW_RESTORE);
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                SetForegroundWindow(simulator);
+
+                // Windows can activate a window on another input queue asynchronously.
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while !focused() {
+                    if Instant::now() >= deadline {
+                        return Err("Windows did not focus iRacing. Restore the iRacing window and retry Run with Recording.".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
+            park_cursor(simulator);
         }
         Ok(())
+    }
+}
+
+fn park_cursor(simulator: HWND) {
+    const INSET: i32 = 4;
+    let mut client = RECT::default();
+    // SAFETY: The coordinate calls receive initialized writable values.
+    // Windows validates the opaque handle on each call.
+    unsafe {
+        if GetClientRect(simulator, &mut client) == 0 || client.right <= 0 || client.bottom <= 0 {
+            return;
+        }
+        let mut point = POINT {
+            x: INSET.min(client.right - 1),
+            y: (client.bottom - 1 - INSET).max(0),
+        };
+        // Avoid moving the pointer over another window if it covers this corner.
+        if ClientToScreen(simulator, &mut point) != 0
+            && GetAncestor(WindowFromPoint(point), GA_ROOT) == simulator
+            && GetForegroundWindow() == simulator
+        {
+            SetCursorPos(point.x, point.y);
+        }
     }
 }
 
