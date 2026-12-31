@@ -9,8 +9,7 @@ impl Planner {
     pub(super) fn transport_bar(&mut self, ui: &mut egui::Ui) {
         let snap = self.status.snapshot.clone();
         let transport_enabled = self.replay_ready() && !self.status.waiting;
-        let playing =
-            self.status.running || snap.as_ref().is_some_and(|snap| snap.speed.value != 0);
+        let playing = self.playback_active();
         let capture_visible = self.settings.show_capture
             || snap
                 .as_ref()
@@ -40,7 +39,7 @@ impl Planner {
                 }
                 if inline_capture {
                     ui.separator();
-                    self.capture_controls(ui, snap.as_ref(), playing, compact);
+                    self.capture_controls(ui, snap.as_ref(), compact);
                 }
             });
             if !inline_navigation {
@@ -49,9 +48,7 @@ impl Planner {
                 });
             }
             if capture_visible && !inline_capture {
-                ui.horizontal_wrapped(|ui| {
-                    self.capture_controls(ui, snap.as_ref(), playing, false)
-                });
+                ui.horizontal_wrapped(|ui| self.capture_controls(ui, snap.as_ref(), false));
             }
         });
     }
@@ -231,13 +228,7 @@ impl Planner {
         });
     }
 
-    fn capture_controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        snap: Option<&Snapshot>,
-        playing: bool,
-        in_menu: bool,
-    ) {
+    fn capture_controls(&mut self, ui: &mut egui::Ui, snap: Option<&Snapshot>, in_menu: bool) {
         if let Some(state) = snap.and_then(|snap| snap.camera_state) {
             let mut visible = state & 8 == 0;
             if ui
@@ -253,28 +244,24 @@ impl Planner {
         if self.settings.show_capture {
             if in_menu {
                 ui.menu_button("Recording", |ui| {
-                    if self.recording_controls(ui, playing) {
+                    if self.recording_controls(ui) {
                         ui.close();
                     }
                 });
             } else {
-                self.recording_controls(ui, playing);
+                self.recording_controls(ui);
             }
         }
     }
 
-    fn recording_controls(&mut self, ui: &mut egui::Ui, playing: bool) -> bool {
-        let recorder_configured =
-            self.settings.recorder != iracing_shot_planner::domain::Recorder::None;
-        let can_record = self.replay_ready()
-            && !self.status.waiting
-            && !playing
-            && self.status.recording.is_none()
-            && recorder_configured;
+    fn recording_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let recorder_configured = self.settings.recorder != Recorder::None;
+        let can_record = self.can_run_with_recording();
         if ui
             .themed_widget(
                 can_record,
-                accent_button("Run with Recording", RECORD, can_record && ui.is_enabled()),
+                accent_button("Run with Recording", RECORD, can_record && ui.is_enabled())
+                    .shortcut_text("F2"),
             )
             .on_disabled_hover_text(if recorder_configured {
                 "Open a saved replay and pause playback before starting a recording."

@@ -9,7 +9,7 @@ use iracing_shot_planner::{
     backend::{Command, Search, Snapshot, Speed},
     domain::{
         CameraOrder, DriverFocus, Event, Frame, Group, Interval, MAX_FRAME, Node, Project,
-        Settings, Target,
+        Recorder, Settings, Target,
     },
     storage::{self, StorageError},
     worker::{Intent, Status, Worker},
@@ -271,6 +271,23 @@ impl Planner {
 
     fn replay_ready(&self) -> bool {
         self.replay_snapshot().is_some()
+    }
+
+    fn playback_active(&self) -> bool {
+        self.status.running
+            || self
+                .status
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| snap.speed.value != 0)
+    }
+
+    fn can_run_with_recording(&self) -> bool {
+        self.replay_ready()
+            && !self.status.waiting
+            && !self.playback_active()
+            && self.status.recording.is_none()
+            && self.settings.recorder != Recorder::None
     }
 
     fn replay_snapshot(&self) -> Option<&Snapshot> {
@@ -535,14 +552,26 @@ impl Planner {
             return;
         }
         ctx.input(|input| {
+            if self.can_run_with_recording()
+                && input.focused
+                && input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::F2,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                            ..
+                        }
+                    )
+                })
+            {
+                self.run_sequence(true);
+                return;
+            }
             if input.key_pressed(Key::Space) {
-                if self.status.running
-                    || self
-                        .status
-                        .snapshot
-                        .as_ref()
-                        .is_some_and(|snap| snap.speed.value != 0)
-                {
+                if self.playback_active() {
                     self.send(Intent::Stop);
                 } else {
                     self.run_sequence(false);

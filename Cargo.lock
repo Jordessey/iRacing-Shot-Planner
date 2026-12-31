@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "iracing-shot-planner"
-version = "0.1.13"
+version = "1.0.0"
 dependencies = [
  "directories",
  "eframe",
