@@ -68,6 +68,20 @@ pub struct Snapshot {
     pub native_active: bool,
 }
 
+impl Snapshot {
+    pub fn focused_driver(&self) -> Option<&Driver> {
+        let index = self.car?;
+        self.session
+            .drivers
+            .iter()
+            .find(|driver| driver.index == index)
+    }
+
+    pub fn driver_active(&self, index: usize) -> bool {
+        index < u64::BITS as usize && self.active_drivers & (1 << index) != 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Search {
     PreviousSession,
@@ -84,6 +98,8 @@ pub enum Command {
     Seek(Frame),
     Search(Search),
     Cut { car: DriverFocus, camera: String },
+    SwitchDriver(u16),
+    SwitchCamera(u16),
     UiHidden(bool),
     NativeCapture(bool),
     Screenshot,
@@ -140,6 +156,7 @@ impl Default for Demo {
             (27, "Theo Martin"),
             (54, "Alex Rivera"),
             (8, "Sam Bennett"),
+            (33, "Morgan Ellis"),
         ]
         .into_iter()
         .enumerate()
@@ -279,6 +296,28 @@ impl Replay for Demo {
                     .ok_or_else(|| format!("Camera ‘{camera}’ is unavailable"))?;
                 self.snapshot.car = Some(driver);
                 self.snapshot.camera = Some(camera.number);
+            }
+            Command::SwitchDriver(number) => {
+                let driver = self
+                    .snapshot
+                    .session
+                    .drivers
+                    .iter()
+                    .find(|driver| driver.raw_number == *number)
+                    .ok_or_else(|| format!("Car {number} is unavailable"))?;
+                self.snapshot.car = Some(driver.index);
+            }
+            Command::SwitchCamera(group) => {
+                if !self
+                    .snapshot
+                    .session
+                    .cameras
+                    .iter()
+                    .any(|camera| camera.number == *group)
+                {
+                    return Err(format!("Camera group {group} is unavailable"));
+                }
+                self.snapshot.camera = Some(*group);
             }
             Command::UiHidden(hidden) => {
                 self.snapshot.camera_state = Some(if *hidden { 8 } else { 0 })

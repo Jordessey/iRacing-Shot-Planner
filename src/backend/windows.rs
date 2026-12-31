@@ -256,29 +256,47 @@ impl Replay for WindowsReplay {
         if !snap.session.replay {
             return Err("An iRacing replay must be open".into());
         }
-        let camera = if let Command::Cut { car, camera } = command {
-            if let DriverFocus::Car(number) = car
-                && !snap
-                    .session
-                    .drivers
-                    .iter()
-                    .any(|driver| driver.raw_number == *number)
-            {
-                return Err(format!("Car {number} is unavailable"));
-            }
-            snap.session
+        if let Command::Cut {
+            car: DriverFocus::Car(number),
+            ..
+        }
+        | Command::SwitchDriver(number) = command
+            && !snap
+                .session
+                .drivers
+                .iter()
+                .any(|driver| driver.raw_number == *number)
+        {
+            return Err(format!("Car {number} is unavailable"));
+        }
+        let camera = match command {
+            Command::Cut { camera, .. } => snap
+                .session
                 .cameras
                 .iter()
                 .find(|view| view.name == *camera)
                 .map(|view| view.number)
-                .ok_or_else(|| format!("Camera ‘{camera}’ is unavailable"))?
-        } else {
-            0
+                .ok_or_else(|| format!("Camera ‘{camera}’ is unavailable"))?,
+            Command::SwitchCamera(group)
+                if !snap
+                    .session
+                    .cameras
+                    .iter()
+                    .any(|camera| camera.number == *group) =>
+            {
+                return Err(format!("Camera group {group} is unavailable"));
+            }
+            _ => 0,
         };
         if matches!(command, Command::UiHidden(_)) && snap.camera_state.is_none() {
             return Err("Simulator camera state is unavailable".into());
         }
-        let (first, second) = sdk_wire::broadcast(command, camera, snap.camera_state.unwrap_or(0));
+        let (first, second) = sdk_wire::broadcast(
+            command,
+            camera,
+            snap.camera_state.unwrap_or(0),
+            snap.focused_driver().map(|driver| driver.raw_number),
+        );
         // SAFETY: the SDK uses these integer message parameters, no pointers.
         unsafe {
             if self.message == 0 {

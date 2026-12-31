@@ -315,7 +315,13 @@ impl Controller {
                 self.status.screenshot_requested = Some(now);
             }
             Intent::Transport(command) => {
-                if matches!(command, Command::Cut { .. } | Command::UiHidden(_)) {
+                if matches!(
+                    command,
+                    Command::Cut { .. }
+                        | Command::SwitchDriver(_)
+                        | Command::SwitchCamera(_)
+                        | Command::UiHidden(_)
+                ) {
                     self.replay.send(&command)?;
                 } else {
                     self.stop(now, self.run.is_some())?;

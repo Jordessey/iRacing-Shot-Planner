@@ -156,18 +156,32 @@ impl Fields {
     }
 }
 
-pub fn broadcast(command: &Command, camera: u16, state: u16) -> (usize, isize) {
-    let (kind, first, second, third) = match command {
-        Command::Cut { car, .. } => (
+pub fn broadcast(
+    command: &Command,
+    camera: u16,
+    state: u16,
+    focused_car: Option<u16>,
+) -> (usize, isize) {
+    let switch = |car: DriverFocus, group| {
+        (
             1,
             match car {
-                DriverFocus::Car(number) => *number,
+                DriverFocus::Car(number) => number,
                 DriverFocus::MostExciting => -1_i16 as u16,
                 DriverFocus::Leader => -2_i16 as u16,
                 DriverFocus::Crashes => -3_i16 as u16,
             },
-            camera,
+            group,
             0,
+        )
+    };
+    let (kind, first, second, third) = match command {
+        Command::Cut { car, .. } => switch(*car, camera),
+        // Group 0 keeps the selected camera group when switching drivers.
+        Command::SwitchDriver(number) => switch(DriverFocus::Car(*number), 0),
+        Command::SwitchCamera(group) => switch(
+            focused_car.map_or(DriverFocus::MostExciting, DriverFocus::Car),
+            *group,
         ),
         Command::UiHidden(hidden) => (2, if *hidden { state | 8 } else { state & !8 }, 0, 0),
         Command::Speed(speed) => (3, speed.value as u16, u16::from(speed.slow), 0),
@@ -208,24 +222,25 @@ mod tests {
                     slow: true
                 }),
                 0,
-                0
+                0,
+                None
             ),
             (0xfffc_0003, 1)
         );
         assert_eq!(
-            broadcast(&Command::Seek(0x1234_5678), 0, 0),
+            broadcast(&Command::Seek(0x1234_5678), 0, 0, None),
             (4, 0x1234_5678)
         );
         assert_eq!(
-            broadcast(&Command::NativeCapture(false), 0, 0),
+            broadcast(&Command::NativeCapture(false), 0, 0, None),
             (0x0002_000d, 0)
         );
         assert_eq!(
-            broadcast(&Command::UiHidden(false), 0, 0x98),
+            broadcast(&Command::UiHidden(false), 0, 0x98, None),
             (0x0090_0002, 0)
         );
         assert_eq!(
-            broadcast(&Command::Search(Search::NextLap), 0, 0),
+            broadcast(&Command::Search(Search::NextLap), 0, 0, None),
             (0x0005_0005, 0)
         );
         assert_eq!(
@@ -235,7 +250,8 @@ mod tests {
                     camera: "Chase".into()
                 },
                 42,
-                0
+                0,
+                None
             ),
             (0x03ef_0001, 42)
         );
@@ -252,17 +268,36 @@ mod tests {
                 car,
                 camera: "Trackside".into(),
             };
-            assert_eq!(broadcast(&cut, 42, 0), (packed, 42));
+            assert_eq!(broadcast(&cut, 42, 0, None), (packed, 42));
         }
         assert_eq!(
-            broadcast(&Command::Search(Search::PreviousIncident), 0, 0),
+            broadcast(&Command::Search(Search::PreviousIncident), 0, 0, None),
             (0x0008_0005, 0)
         );
         assert_eq!(
-            broadcast(&Command::Search(Search::NextIncident), 0, 0),
+            broadcast(&Command::Search(Search::NextIncident), 0, 0, None),
             (0x0009_0005, 0)
         );
-        assert_eq!(broadcast(&Command::Screenshot, 0, 0), (0x0000_000d, 0));
+        assert_eq!(
+            broadcast(&Command::Screenshot, 0, 0, None),
+            (0x0000_000d, 0)
+        );
+    }
+
+    #[test]
+    fn quick_switch_keeps_the_camera_group_or_focused_car() {
+        assert_eq!(
+            broadcast(&Command::SwitchDriver(27), 12, 0, Some(54)),
+            (0x001b_0001, 0)
+        );
+        assert_eq!(
+            broadcast(&Command::SwitchCamera(42), 0, 0, Some(1007)),
+            (0x03ef_0001, 42)
+        );
+        assert_eq!(
+            broadcast(&Command::SwitchCamera(42), 0, 0, None),
+            (0xffff_0001, 42)
+        );
     }
 
     #[test]

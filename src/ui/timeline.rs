@@ -62,12 +62,7 @@ impl Planner {
             if let Some(snap) = snap {
                 ui.separator();
                 ui.label(speed_label(snap.speed));
-                if let Some(driver) = snap
-                    .session
-                    .drivers
-                    .iter()
-                    .find(|driver| Some(driver.index) == snap.car)
-                {
+                if let Some(driver) = snap.focused_driver() {
                     ui.separator();
                     ui.label(driver_label(
                         Some(snap),
@@ -321,7 +316,11 @@ impl Planner {
     }
 
     fn step_driver(&mut self, snap: &Snapshot, forward: bool) {
-        let drivers = sorted_drivers(snap, &self.settings);
+        let drivers = sorted_drivers(
+            snap,
+            self.settings.sort_by_position,
+            self.settings.show_inactive,
+        );
         if drivers.is_empty() {
             return;
         }
@@ -475,29 +474,38 @@ impl Planner {
     }
 
     pub(super) fn sequence(&mut self, ui: &mut egui::Ui) {
-        const INSPECTOR_WIDTH: f32 = 320.0;
+        const SIDE_WIDTH: f32 = 320.0;
+        const MIN_SIDE_WIDTH: f32 = 240.0;
+        const MIN_EVENTS_WIDTH: f32 = 480.0;
         let mut reveal_inspector = self.sequence_actions(ui);
         ui.add_space(COMPACT_GAP);
         let size = ui.available_size();
         let column_layout = egui::Layout::top_down(egui::Align::Min);
-        if size.x >= 976.0 && size.y >= 100.0 {
+        let side_width = ((size.x - MIN_EVENTS_WIDTH - 2.0 * GAP) / 2.0).min(SIDE_WIDTH);
+        if side_width >= MIN_SIDE_WIDTH && size.y >= 200.0 {
             ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(egui::vec2(side_width, size.y), column_layout, |ui| {
+                    self.quick_switch_panels(ui, true)
+                });
                 ui.allocate_ui_with_layout(
-                    egui::vec2(size.x - INSPECTOR_WIDTH - GAP, size.y),
+                    egui::vec2(size.x - 2.0 * (side_width + GAP), size.y),
                     column_layout,
                     |ui| self.events(ui),
                 );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(INSPECTOR_WIDTH, size.y),
-                    column_layout,
-                    |ui| self.inspector_panel(ui, true),
-                );
+                ui.allocate_ui_with_layout(egui::vec2(side_width, size.y), column_layout, |ui| {
+                    self.inspector_panel(ui, true)
+                });
             });
         } else {
             egui::ScrollArea::vertical()
                 .id_salt("stacked sequence")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), (size.y * 0.28).clamp(116.0, 184.0)),
+                        column_layout,
+                        |ui| self.quick_switch_panels(ui, false),
+                    );
                     let min_list_height = if self.project.nodes.is_empty() {
                         90.0
                     } else {
@@ -956,7 +964,11 @@ impl Planner {
                 }
                 ui.separator();
                 if let Some(snap) = snap {
-                    for driver in sorted_drivers(snap, &self.settings) {
+                    for driver in sorted_drivers(
+                        snap,
+                        self.settings.sort_by_position,
+                        self.settings.show_inactive,
+                    ) {
                         ui.selectable_value(
                             &mut draft.car,
                             Some(DriverFocus::Car(driver.raw_number)),
@@ -1383,34 +1395,6 @@ impl Planner {
     }
 }
 
-fn sorted_drivers<'a>(
-    snap: &'a Snapshot,
-    settings: &Settings,
-) -> Vec<&'a iracing_shot_planner::backend::Driver> {
-    let mut drivers: Vec<_> = snap
-        .session
-        .drivers
-        .iter()
-        .filter(|driver| {
-            settings.show_inactive
-                || Some(driver.index) == snap.car
-                || (driver.index < 64 && snap.active_drivers & (1 << driver.index) != 0)
-        })
-        .collect();
-    drivers.sort_by_key(|driver| {
-        let position = snap.positions.get(driver.index).copied().unwrap_or(0);
-        (
-            if settings.sort_by_position && position > 0 {
-                position
-            } else {
-                i32::MAX
-            },
-            driver.raw_number,
-        )
-    });
-    drivers
-}
-
 fn ruler_range(snap: Option<&Snapshot>) -> Option<(Frame, Frame)> {
     let snap = snap.filter(|snap| snap.session.replay)?;
     let end = snap.end.filter(|&end| end >= REPLAY_FPS)?;
@@ -1476,12 +1460,7 @@ mod tests {
 fn new_draft(kind: NodeKind, snap: Option<&Snapshot>) -> NodeDraft {
     let cut = snap.filter(|_| kind == NodeKind::Cut);
     let car = cut
-        .and_then(|snap| {
-            snap.session
-                .drivers
-                .iter()
-                .find(|driver| Some(driver.index) == snap.car)
-        })
+        .and_then(Snapshot::focused_driver)
         .map(|driver| DriverFocus::Car(driver.raw_number));
     let camera = cut
         .and_then(|snap| {

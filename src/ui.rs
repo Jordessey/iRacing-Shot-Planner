@@ -1,4 +1,5 @@
 mod dialogs;
+mod quick_switch;
 mod theme;
 mod timeline;
 #[cfg(windows)]
@@ -6,7 +7,7 @@ mod updates;
 
 use eframe::egui::{self, Key, RichText};
 use iracing_shot_planner::{
-    backend::{Command, Search, Snapshot, Speed},
+    backend::{Command, Driver, Search, Snapshot, Speed},
     domain::{
         CameraOrder, DriverFocus, Event, Frame, Group, Interval, MAX_FRAME, Node, Project,
         Recorder, Settings, Target,
@@ -694,4 +695,27 @@ fn driver_label(snap: Option<&Snapshot>, focus: DriverFocus) -> String {
         || format!("Car {car}"),
         |d| format!("#{}  {}", d.number, d.name),
     )
+}
+
+fn sorted_drivers(snap: &Snapshot, sort_by_position: bool, show_inactive: bool) -> Vec<&Driver> {
+    let mut drivers: Vec<_> = snap
+        .session
+        .drivers
+        .iter()
+        .filter(|driver| {
+            show_inactive || Some(driver.index) == snap.car || snap.driver_active(driver.index)
+        })
+        .collect();
+    drivers.sort_by_key(|driver| {
+        let position = snap.positions.get(driver.index).copied().unwrap_or(0);
+        (
+            if sort_by_position && position > 0 {
+                position
+            } else {
+                i32::MAX
+            },
+            driver.raw_number,
+        )
+    });
+    drivers
 }

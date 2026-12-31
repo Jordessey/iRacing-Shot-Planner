@@ -30,6 +30,8 @@ On Windows, launch `target/release/iracing-shot-planner.exe` with an iRacing rep
 
 In a camera cut, choose **Most Exciting**, **Crashes**, or **Leader** under **Driver / focus** to let iRacing choose the subject. These options work with a single camera or a rotating group. To jump to an incident, set **Navigate by → Incident** and use **Previous** or **Next**. The replay determines which incidents are available.
 
+The **Drivers** and **Cameras** panels let you switch the replay view without editing the sequence. Choose an active driver to keep the current camera group, or choose a camera group to keep the car currently on screen. Inactive drivers appear dimmed, and the current driver and camera group are highlighted. On wide windows the panels share the column left of the event list. On narrow windows they sit side by side above it.
+
 Space starts or pauses preview, Left and Right step one frame, and Ctrl+S saves. Tab and Shift+Tab move focus through the editor. On narrow windows the inspector moves below the event list.
 
 ### Save, resume, and import
