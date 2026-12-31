@@ -1,7 +1,9 @@
 //! Serializes simulator operations and keeps automation off the UI thread.
 use crate::{
     backend::{Command, Demo, Replay, Snapshot, Speed, checked_seek},
-    domain::{DriverFocus, Event, Frame, ObsSettings, Project, Recorder, Settings, Target},
+    domain::{
+        DriverFocus, Event, Frame, ObsSettings, Project, REPLAY_FPS, Recorder, Settings, Target,
+    },
     engine::{Effect, Engine},
     obs::ObsSession,
 };
@@ -117,6 +119,7 @@ struct Run {
     engine: Engine,
     start_deadline: Instant,
     started: bool,
+    camera_sample_at: Option<Instant>,
     recording: Option<Settings>,
 }
 
@@ -314,19 +317,20 @@ impl Controller {
                 self.replay.send(&Command::Screenshot)?;
                 self.status.screenshot_requested = Some(now);
             }
-            Intent::Transport(command) => {
-                if matches!(
-                    command,
-                    Command::Cut { .. }
-                        | Command::SwitchDriver(_)
-                        | Command::SwitchCamera(_)
-                        | Command::UiHidden(_)
-                ) {
-                    self.replay.send(&command)?;
-                } else {
-                    self.stop(now, self.run.is_some())?;
-                    self.replay.send(&command)?;
+            Intent::Transport(
+                command @ (Command::Cut { .. }
+                | Command::SwitchDriver(_)
+                | Command::SwitchCamera(_)),
+            ) => {
+                self.replay.send(&command)?;
+                if let Some(run) = &mut self.run {
+                    run.camera_sample_at = None;
                 }
+            }
+            Intent::Transport(command @ Command::UiHidden(_)) => self.replay.send(&command)?,
+            Intent::Transport(command) => {
+                self.stop(now, self.run.is_some())?;
+                self.replay.send(&command)?;
             }
             Intent::PreviewNode { frame, cut } => {
                 let seek = checked_seek(frame)?;
@@ -429,6 +433,7 @@ impl Controller {
             engine,
             start_deadline: now.max(Instant::now()) + START_TIMEOUT,
             started: follow,
+            camera_sample_at: None,
             recording: record.then_some(settings),
         });
 
@@ -651,10 +656,27 @@ impl Controller {
         if !waiting {
             run.started = true;
         }
+        if let Some(sample_at) = run.camera_sample_at.take()
+            && let Some(previous) = &previous
+            && let Some(camera) =
+                observed_sub_camera_cut(previous, &snap, now.saturating_duration_since(sample_at))
+        {
+            run.engine
+                .postpone_rotation_after_sub_camera_cut(camera, snap.frame);
+        }
         let advance = run.engine.tick(snap.frame, snap.speed, now)?;
         if waiting && !run.engine.waiting_for_seek() {
             run.started = false;
             run.start_deadline = now + START_TIMEOUT;
+        }
+        if !waiting
+            && !run.engine.waiting_for_seek()
+            && run.engine.rotation().is_some()
+            && !advance
+                .iter()
+                .any(|effect| matches!(effect, Effect::Replay(Command::Cut { .. })))
+        {
+            run.camera_sample_at = Some(now);
         }
         let recording_enabled = run.recording.is_some();
         for effect in advance {
@@ -674,10 +696,45 @@ impl Controller {
     }
 }
 
+fn observed_sub_camera_cut<'a>(
+    previous: &Snapshot,
+    current: &'a Snapshot,
+    elapsed: Duration,
+) -> Option<&'a str> {
+    let group = current.camera?;
+    if previous.camera != Some(group)
+        || previous.car != current.car
+        || previous.session_number != current.session_number
+        || previous.sub_camera? == current.sub_camera?
+        || previous.speed != current.speed
+        || current.speed.value <= 0
+    {
+        return None;
+    }
+    let frames = current.frame.checked_sub(previous.frame)?;
+    let speed = f64::from(current.speed.value);
+    let rate = f64::from(REPLAY_FPS)
+        * if current.speed.slow {
+            speed.recip()
+        } else {
+            speed
+        };
+    // Tolerate sampling and frame rounding jitter, but ignore discontinuities from scrubbing.
+    if f64::from(frames) > elapsed.as_secs_f64() * rate + 4.0 {
+        return None;
+    }
+    current
+        .session
+        .cameras
+        .iter()
+        .find(|camera| camera.number == group)
+        .map(|camera| camera.name.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Node, Shortcut};
+    use crate::domain::{Interval, Node, Shortcut};
 
     #[derive(Debug, PartialEq, Eq)]
     enum ReplayCall {
@@ -691,6 +748,7 @@ mod tests {
         demo: Demo,
         disconnected: bool,
         focus_error: Option<&'static str>,
+        sub_camera: Arc<Mutex<Option<u16>>>,
         calls: Arc<Mutex<Vec<ReplayCall>>>,
     }
 
@@ -699,7 +757,11 @@ mod tests {
             if self.disconnected {
                 Ok(None)
             } else {
-                self.demo.poll(now)
+                let mut snap = self.demo.poll(now)?;
+                if let Some(snap) = &mut snap {
+                    snap.sub_camera = *self.sub_camera.lock().unwrap();
+                }
+                Ok(snap)
             }
         }
 
@@ -726,6 +788,142 @@ mod tests {
         fn focus_simulator(&mut self) -> Result<(), String> {
             self.calls.lock().unwrap().push(ReplayCall::Focus);
             self.focus_error.map_or(Ok(()), |error| Err(error.into()))
+        }
+    }
+
+    #[test]
+    fn an_internal_camera_cut_extends_rotation_without_delaying_timeline_actions() {
+        let now = Instant::now();
+        let mut project = Project::demo();
+        let group_cut = project.nodes.remove(&360).unwrap();
+        project.nodes.clear();
+        project.nodes.insert(0, group_cut);
+        project.nodes.insert(
+            360,
+            Node {
+                enabled: true,
+                event: Event::StopRecording,
+            },
+        );
+        project
+            .groups
+            .get_mut("Broadcast rotation")
+            .unwrap()
+            .interval = Interval::Random {
+            min_seconds: 5,
+            max_seconds: 5,
+        };
+        let mut backend = TestReplay::default();
+        *backend.sub_camera.lock().unwrap() = Some(1);
+        let sub_camera = Arc::clone(&backend.sub_camera);
+        let snapshot = backend.poll(now).unwrap();
+        let mut controller = Controller {
+            replay: Box::new(backend),
+            status: Status {
+                demo: true,
+                snapshot,
+                ..Default::default()
+            },
+            run: None,
+            preview: None,
+            capture: None,
+            obs: None,
+            prior_ui: None,
+            auto_preview: None,
+            preview_updated: false,
+        };
+        controller
+            .intent(
+                Intent::Start {
+                    project,
+                    settings: Settings::default(),
+                    record: false,
+                },
+                now,
+            )
+            .unwrap();
+        controller.poll(now).unwrap();
+        controller.poll(now + Duration::from_millis(4_950)).unwrap();
+
+        *sub_camera.lock().unwrap() = Some(2);
+        controller.poll(now + Duration::from_millis(5_050)).unwrap();
+        let rotation = |controller: &Controller| {
+            controller
+                .run
+                .as_ref()
+                .unwrap()
+                .engine
+                .rotation()
+                .unwrap()
+                .1
+        };
+        assert_eq!(rotation(&controller), 0);
+
+        controller.poll(now + Duration::from_millis(6_050)).unwrap();
+        assert_eq!(
+            controller.run.as_ref().unwrap().engine.active_node,
+            Some(360)
+        );
+        controller.poll(now + Duration::from_millis(8_010)).unwrap();
+        assert_eq!(rotation(&controller), 0);
+        controller.poll(now + Duration::from_millis(8_080)).unwrap();
+        assert_eq!(rotation(&controller), 1);
+    }
+
+    #[test]
+    fn only_continuous_replay_in_the_same_group_and_car_counts_as_a_sub_camera_cut() {
+        let mut previous = Demo::default().poll(Instant::now()).unwrap().unwrap();
+        previous.speed = Speed::PLAY;
+        previous.frame = 100;
+        previous.sub_camera = Some(5);
+        let current = Snapshot {
+            frame: 101,
+            sub_camera: Some(6),
+            ..previous.clone()
+        };
+        let elapsed = Duration::from_millis(16);
+        assert_eq!(
+            observed_sub_camera_cut(&previous, &current, elapsed),
+            Some("Trackside")
+        );
+        for different in [
+            Snapshot {
+                sub_camera: Some(5),
+                ..current.clone()
+            },
+            Snapshot {
+                sub_camera: None,
+                ..current.clone()
+            },
+            Snapshot {
+                camera: Some(2),
+                ..current.clone()
+            },
+            Snapshot {
+                car: Some(1),
+                ..current.clone()
+            },
+            Snapshot {
+                session_number: 1,
+                ..current.clone()
+            },
+            Snapshot {
+                speed: Speed::PAUSE,
+                ..current.clone()
+            },
+            Snapshot {
+                frame: 20_000,
+                ..current.clone()
+            },
+            Snapshot {
+                frame: 99,
+                ..current
+            },
+        ] {
+            assert_eq!(
+                observed_sub_camera_cut(&previous, &different, elapsed),
+                None
+            );
         }
     }
 

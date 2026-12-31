@@ -9,6 +9,7 @@ use rand::{Rng, SeedableRng, rngs::SmallRng};
 use std::time::{Duration, Instant};
 
 const SEEK_TIMEOUT: Duration = Duration::from_secs(8);
+const SUB_CAMERA_CUT_DELAY: Frame = 3 * REPLAY_FPS;
 
 #[derive(Clone, Debug)]
 struct Cut {
@@ -132,6 +133,18 @@ impl Engine {
 
     pub fn waiting_for_seek(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(crate) fn postpone_rotation_after_sub_camera_cut(&mut self, camera: &str, frame: Frame) {
+        if let Some(rotation) = &mut self.rotation {
+            let group = &self.project.groups[&rotation.name];
+            if group.cameras.len() > 1 && group.cameras[rotation.member] == camera {
+                rotation.next_frame = rotation
+                    .next_frame
+                    .max(frame)
+                    .saturating_add(SUB_CAMERA_CUT_DELAY);
+            }
+        }
     }
 
     pub fn has_recording_start(&self) -> bool {

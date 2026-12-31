@@ -226,6 +226,7 @@ impl WindowsReplay {
             },
             car: field("CamCarIdx").and_then(|value| usize::try_from(value).ok()),
             camera: field("CamGroupNumber").and_then(|value| u16::try_from(value).ok()),
+            sub_camera: field("CamCameraNumber").and_then(|value| u16::try_from(value).ok()),
             camera_state: field("CamCameraState").and_then(|value| u16::try_from(value).ok()),
             active_drivers,
             positions,
