@@ -142,6 +142,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" \
               --verify-tag --draft --title "iRacing Shot Planner $GITHUB_REF_NAME" \
-              --notes "Unsigned installer for x64 Windows. Open a saved iRacing replay before launching Shot Planner."
+              --notes "Unsigned installer for x64 Windows. See the [code signing policy](https://shotplanner.jsharplin.online/#code-signing-policy). Open a saved iRacing replay before launching Shot Planner."
           fi
           gh release upload "$GITHUB_REF_NAME" "$installer" "$installer.sha256" --clobber

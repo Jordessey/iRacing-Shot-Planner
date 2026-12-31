@@ -1,6 +1,6 @@
 [package]
 name = "iracing-shot-planner"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.92"
 description = "A timeline editor for iRacing replay cameras and recording"
@@ -19,8 +19,13 @@ thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net"] }
 
 [target.'cfg(windows)'.dependencies]
+directories = "6"
 encoding_rs = "0.8"
+hex = "0.4"
+semver = "1"
 serde_yaml_ng = "0.10"
+sha2 = "0.10"
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_ToolHelp",
@@ -29,11 +34,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-
 [build-dependencies]
 embed-resource = "3.0.12"
 
 [dev-dependencies]
 encoding_rs = "0.8"
+hex = "0.4"
+semver = "1"
 serde_yaml_ng = "0.10"
+sha2 = "0.10"
 tungstenite = "0.20"

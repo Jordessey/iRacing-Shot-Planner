@@ -4,7 +4,9 @@ Plan camera cuts and forward jumps, preview them in iRacing, and record the sequ
 
 ## Install on x64 Windows
 
-Download the Windows x64 setup executable and its SHA-256 file from the GitHub release. Run the installer, open a saved iRacing replay, and launch **iRacing Shot Planner** from the Start menu. The installer is unsigned and installs for the current user. Uninstall it from Windows Settings. Saved projects and preferences stay in the application data directory.
+Download the Windows x64 setup executable and its SHA-256 file from the [Shot Planner website](https://shotplanner.jsharplin.online/#download). Run the installer, open a saved iRacing replay, and launch **iRacing Shot Planner** from the Start menu. The installer is unsigned and installs for the current user. Uninstall it from Windows Settings. Saved projects and preferences stay in the application data directory.
+
+On Windows, select **File → Updates… → Check for updates** to look for a newer stable GitHub release. Shot Planner downloads the x64 installer to Downloads and verifies its SHA-256 against GitHub before making it available. Choose **Open folder and exit**, then run Setup. Update requests start when you select **Check for updates**.
 
 ## Build and run
 
@@ -48,6 +50,6 @@ From **Add action**, add **Start Recording** and **Stop Recording** at the frame
 
 ## Build an installer and draft a release
 
-GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.11`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
+GitHub Actions uses the Rust toolchain pinned in this repository, runs the tests on x64 Windows, compiles the app for `x86_64-pc-windows-msvc`, and checks that the installer installs and removes the executable. A manual workflow run produces a downloadable artifact. Push a version tag matching the Cargo package version, such as `v0.1.12`, to create a draft GitHub release with the installer and SHA-256 file. Review the draft before publishing.
 
-To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.11 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
+To package locally on x64 Windows, install Inno Setup 7, build with `cargo build --locked --release --target x86_64-pc-windows-msvc`, and run `ISCC /DAppVersion=0.1.12 installer/shot-planner.iss` from the repository root. Replace the version argument when the Cargo package version changes. The setup executable is written to `dist`.
