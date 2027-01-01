@@ -798,6 +798,12 @@ mod tests {
 
     #[test]
     fn an_internal_camera_cut_extends_rotation_without_delaying_timeline_actions() {
+        for switch_delay in [true, false] {
+            check_internal_camera_cut(switch_delay);
+        }
+    }
+
+    fn check_internal_camera_cut(switch_delay: bool) {
         let now = Instant::now();
         let mut project = Project::demo();
         let group_cut = project.nodes.remove(&360).unwrap();
@@ -810,11 +816,9 @@ mod tests {
                 event: Event::StopRecording,
             },
         );
-        project
-            .groups
-            .get_mut("Broadcast rotation")
-            .unwrap()
-            .interval = Interval::Random {
+        let group = project.groups.get_mut("Broadcast rotation").unwrap();
+        group.switch_delay = switch_delay;
+        group.interval = Interval::Random {
             min_seconds: 5,
             max_seconds: 5,
         };
@@ -860,13 +864,19 @@ mod tests {
 
         *sub_camera.lock().unwrap() = Some(2);
         controller.poll(now + Duration::from_millis(5_050)).unwrap();
-        assert_eq!(rotation_status(&mut controller), (0, true));
+        assert_eq!(
+            rotation_status(&mut controller),
+            (usize::from(!switch_delay), switch_delay)
+        );
 
         controller.poll(now + Duration::from_millis(6_050)).unwrap();
         assert_eq!(
             controller.run.as_ref().unwrap().engine.active_node,
             Some(360)
         );
+        if !switch_delay {
+            return;
+        }
         controller.poll(now + Duration::from_millis(8_010)).unwrap();
         assert_eq!(rotation_status(&mut controller), (0, true));
         controller.poll(now + Duration::from_millis(8_080)).unwrap();

@@ -145,7 +145,10 @@ impl Engine {
     pub(crate) fn postpone_rotation_after_sub_camera_cut(&mut self, camera: &str, frame: Frame) {
         if let Some(rotation) = &mut self.rotation {
             let group = &self.project.groups[&rotation.name];
-            if group.cameras.len() > 1 && group.cameras[rotation.member] == camera {
+            if group.switch_delay
+                && group.cameras.len() > 1
+                && group.cameras[rotation.member] == camera
+            {
                 rotation.next_frame = rotation
                     .next_frame
                     .max(frame)

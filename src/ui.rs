@@ -15,7 +15,11 @@ use iracing_shot_planner::{
     storage::{self, StorageError},
     worker::{Intent, Status, Worker},
 };
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use theme::*;
 
@@ -57,8 +61,11 @@ enum FileTask {
 
 struct FileDialog {
     task: FileTask,
+    #[cfg(not(windows))]
     path: String,
+    #[cfg(not(windows))]
     overwrite: bool,
+    #[cfg(not(windows))]
     title: String,
 }
 
@@ -101,6 +108,7 @@ struct GroupDraft {
     interval: Interval,
     other_interval: Interval,
     order: CameraOrder,
+    switch_delay: bool,
 }
 
 pub struct Planner {
@@ -108,6 +116,7 @@ pub struct Planner {
     root: PathBuf,
     settings: Settings,
     project: Project,
+    camera_library: BTreeMap<String, Group>,
     project_path: Option<PathBuf>,
     autosave: bool,
     status: Status,
@@ -144,11 +153,23 @@ impl Planner {
         notice: Option<String>,
     ) -> std::io::Result<Self> {
         theme::install(&cc.egui_ctx);
+        let (camera_library, library_error) =
+            match storage::edit_camera_library(&root, |_| Ok(false)) {
+                Ok(library) => (library.groups, None),
+                Err(error) => (
+                    BTreeMap::new(),
+                    Some(format!("Opening camera groups: {error}")),
+                ),
+            };
         let mut state = Self {
             worker: Worker::spawn(demo)?,
             root,
             settings,
-            project: Project::default(),
+            project: Project {
+                groups: camera_library.clone(),
+                ..Project::default()
+            },
+            camera_library,
             project_path: None,
             autosave: false,
             status: Status {
@@ -171,7 +192,7 @@ impl Planner {
             obs_test_pending: false,
             reveal_obs_password: false,
             notice,
-            error: None,
+            error: library_error,
             confirmation: None,
             close_after: false,
             close_after_save: false,
@@ -191,7 +212,7 @@ impl Planner {
 
     fn use_default_path(&mut self, path: PathBuf, blank: Project) {
         match storage::load_project(&path) {
-            Ok(project) => self.replace_project(project, Some(path), true),
+            Ok(project) => self.replace_loaded_project(project, Some(path), true),
             Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 self.replace_project(blank, Some(path), true);
             }
@@ -202,7 +223,24 @@ impl Planner {
         }
     }
 
-    fn replace_project(&mut self, project: Project, path: Option<PathBuf>, autosave: bool) {
+    fn replace_loaded_project(&mut self, project: Project, path: Option<PathBuf>, autosave: bool) {
+        let result = storage::edit_camera_library(&self.root, |library| {
+            Ok(library.remember(&project.groups))
+        });
+        match result {
+            Ok(library) => self.camera_library = library.groups,
+            Err(error) => self.error = Some(format!("Opening camera groups: {error}")),
+        }
+        self.replace_project(project, path, autosave);
+    }
+
+    fn replace_project(&mut self, mut project: Project, path: Option<PathBuf>, autosave: bool) {
+        for (name, group) in &self.camera_library {
+            project
+                .groups
+                .entry(name.clone())
+                .or_insert_with(|| group.clone());
+        }
         self.project = project;
         self.project_path = path;
         self.autosave = autosave;
@@ -227,9 +265,10 @@ impl Planner {
         if self.status.demo || self.dirty || self.node_has_changes() {
             return;
         }
-        let Some(session) = self.status.snapshot.as_ref().map(|snap| &snap.session) else {
+        let Some(snap) = &self.status.snapshot else {
             return;
         };
+        let session = &snap.session;
         if session.replay
             && session.id.is_some()
             && session.id != self.seen_session
@@ -237,12 +276,22 @@ impl Planner {
         {
             self.seen_session = Some(id);
             if self.project.session_id != Some(id) {
+                let stem = storage::suggested_project_stem(
+                    &session.name,
+                    snap.project_car_model().unwrap_or_default(),
+                );
                 let blank = Project {
-                    title: session.name.clone(),
+                    title: stem.clone(),
                     session_id: Some(id),
                     ..Default::default()
                 };
-                self.use_default_path(storage::session_path(&self.root, id), blank);
+                match storage::session_path(&self.root, id, &stem) {
+                    Ok(path) => self.use_default_path(path, blank),
+                    Err(error) => {
+                        self.replace_project(blank, None, false);
+                        self.error = Some(format!("Finding the saved replay project: {error}"));
+                    }
+                }
             }
         }
     }
@@ -328,7 +377,23 @@ impl Planner {
     }
 
     fn save(&mut self, path: PathBuf) -> bool {
-        match storage::save_project(&path, &self.project) {
+        // Embed referenced definitions so portable saves still open on another machine.
+        let mut portable = self.project.clone();
+        let used: BTreeSet<_> = portable
+            .nodes
+            .values()
+            .filter_map(|node| match &node.event {
+                Event::Cut {
+                    target: Target::Group(name),
+                    ..
+                } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        portable
+            .groups
+            .retain(|name, _| used.contains(name.as_str()));
+        match storage::save_project(&path, &portable) {
             Ok(()) => {
                 self.project_path = Some(path);
                 self.dirty = false;
@@ -594,7 +659,7 @@ impl Planner {
 }
 
 impl eframe::App for Planner {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive_status();
         self.keyboard(ctx);
         let close_requested = ctx.input(|input| input.viewport().close_requested());
@@ -643,6 +708,9 @@ impl eframe::App for Planner {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+        #[cfg(windows)]
+        self.file_dialog_windows(ctx, _frame);
+        #[cfg(not(windows))]
         self.file_dialog(ctx);
         self.confirmation_dialog(ctx);
         if let Some(rect) = ctx.input(|input| input.viewport().inner_rect)

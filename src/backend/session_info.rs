@@ -22,6 +22,8 @@ struct Weekend {
 
 #[derive(Deserialize, Default)]
 struct DriverInfo {
+    #[serde(rename = "DriverCarIdx")]
+    player_index: Option<i32>,
     #[serde(rename = "Drivers", default)]
     drivers: Vec<DriverInfoEntry>,
 }
@@ -34,6 +36,8 @@ struct DriverInfoEntry {
     car_number_raw: Option<i32>,
     user_name: Option<String>,
     team_name: Option<String>,
+    car_screen_name: Option<String>,
+    car_screen_name_short: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -74,6 +78,8 @@ pub(super) fn decode_session(bytes: &[u8]) -> Result<Session, String> {
                     | "TeamName"
                     | "GroupName"
                     | "CarNumber"
+                    | "CarScreenName"
+                    | "CarScreenNameShort"
                     | "TrackDisplayName"
                     | "DriverSetupName"
                     | "AbbrevName"
@@ -97,7 +103,7 @@ pub(super) fn decode_session(bytes: &[u8]) -> Result<Session, String> {
     }
     let info: SessionInfo = serde_yaml_ng::from_str(&yaml)
         .map_err(|error| format!("Reading iRacing session data: {error}"))?;
-    let drivers = info
+    let drivers: Vec<_> = info
         .driver_info
         .drivers
         .into_iter()
@@ -115,6 +121,14 @@ pub(super) fn decode_session(bytes: &[u8]) -> Result<Session, String> {
                     .filter(|name| !name.is_empty())
                     .or(driver.team_name)
                     .unwrap_or_default(),
+                car_model: driver
+                    .car_screen_name
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| {
+                        driver
+                            .car_screen_name_short
+                            .filter(|name| !name.trim().is_empty())
+                    }),
             })
         })
         .collect();
@@ -130,6 +144,12 @@ pub(super) fn decode_session(bytes: &[u8]) -> Result<Session, String> {
             })
         })
         .collect();
+    let player_car_model = info
+        .driver_info
+        .player_index
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| drivers.iter().find(|driver| driver.index == index))
+        .and_then(|driver| driver.car_model.clone());
     Ok(Session {
         id: info
             .weekend_info
@@ -144,6 +164,7 @@ pub(super) fn decode_session(bytes: &[u8]) -> Result<Session, String> {
             .weekend_info
             .sim_mode
             .is_some_and(|mode| mode.eq_ignore_ascii_case("replay")),
+        player_car_model,
         drivers,
         cameras,
     })
@@ -164,11 +185,13 @@ SessionInfo:
  Sessions:
  - SessionNum: 0
 DriverInfo:
+ DriverCarIdx: 2
  Drivers:
  - CarIdx: 2
    UserName: M@ya: Chen
    CarNumber: "07"
    CarNumberRaw: 2007
+   CarScreenName: Super Formula: Honda
 CameraInfo:
  Groups:
  - GroupNum: 2
@@ -190,6 +213,10 @@ CameraInfo:
             (2, 2007)
         );
         assert_eq!(replay.drivers[0].number, "07");
+        assert_eq!(
+            replay.player_car_model.as_deref(),
+            Some("Super Formula: Honda")
+        );
         assert_eq!(
             (replay.cameras[1].number, replay.cameras[1].name.as_str()),
             (8, "Track: East")

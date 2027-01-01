@@ -140,6 +140,28 @@ pub struct Group {
     pub interval: Interval,
     #[serde(default)]
     pub order: CameraOrder,
+    #[serde(default = "default_switch_delay")]
+    pub switch_delay: bool,
+}
+
+fn default_switch_delay() -> bool {
+    true
+}
+
+pub fn validate_camera_groups(groups: &BTreeMap<String, Group>) -> Result<(), String> {
+    for (name, group) in groups {
+        if name.trim().is_empty()
+            || group.cameras.is_empty()
+            || group.cameras.iter().any(|name| name.trim().is_empty())
+        {
+            return Err(format!("Group ‘{name}’ needs a name and camera members"));
+        }
+        group
+            .interval
+            .validate()
+            .map_err(|error| format!("Group ‘{name}’: {error}"))?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,18 +190,7 @@ impl Project {
         if self.version != PROJECT_VERSION {
             return Err(format!("Unsupported project version {}", self.version));
         }
-        for (name, group) in &self.groups {
-            if name.trim().is_empty()
-                || group.cameras.is_empty()
-                || group.cameras.iter().any(|name| name.trim().is_empty())
-            {
-                return Err(format!("Group ‘{name}’ needs a name and camera members"));
-            }
-            group
-                .interval
-                .validate()
-                .map_err(|error| format!("Group ‘{name}’: {error}"))?;
-        }
+        validate_camera_groups(&self.groups)?;
         for (&frame, node) in &self.nodes {
             if frame > MAX_FRAME {
                 return Err(format!("Frame {frame} exceeds the SDK frame range"));
@@ -218,6 +229,7 @@ impl Project {
                 cameras: ["Trackside", "Chase", "Cockpit"].map(str::to_owned).into(),
                 interval: Interval::DEFAULT_FIXED,
                 order: CameraOrder::Sequential,
+                switch_delay: true,
             },
         );
         for (frame, event) in [

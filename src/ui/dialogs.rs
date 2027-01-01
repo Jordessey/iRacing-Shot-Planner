@@ -48,21 +48,100 @@ impl Planner {
     }
 
     pub(super) fn open_file(&mut self, task: FileTask) {
+        #[cfg(not(windows))]
         let path = match task {
             FileTask::SaveAs => self
-                .project_path
-                .clone()
-                .unwrap_or_else(|| self.root.join("projects").join("replay.shotplan.json")),
-            _ => self.root.join("projects"),
+                .file_picker_directory()
+                .join(self.suggested_project_filename()),
+            _ => self.file_picker_directory(),
         };
         self.file = Some(FileDialog {
             task,
+            #[cfg(not(windows))]
             path: path.display().to_string(),
+            #[cfg(not(windows))]
             overwrite: false,
+            #[cfg(not(windows))]
             title: self.project.title.clone(),
         });
     }
 
+    fn file_picker_directory(&self) -> PathBuf {
+        self.project_path
+            .as_deref()
+            .filter(|_| !self.autosave)
+            .and_then(std::path::Path::parent)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or_else(|| self.root.join("projects"), std::path::Path::to_path_buf)
+    }
+
+    fn suggested_project_filename(&self) -> String {
+        let snap = self.status.snapshot.as_ref().filter(|snap| {
+            self.project.session_id.is_none() || self.project.session_id == snap.session.id
+        });
+        let track = snap.map_or("", |snap| snap.session.name.as_str());
+        let car = snap
+            .and_then(Snapshot::project_car_model)
+            .unwrap_or_default();
+        format!(
+            "{}{}",
+            storage::suggested_project_stem(track, car),
+            storage::PROJECT_SUFFIX
+        )
+    }
+
+    #[cfg(windows)]
+    pub(super) fn file_dialog_windows(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(dialog) = self.file.take() else {
+            return;
+        };
+        let picker = rfd::FileDialog::new()
+            .set_parent(frame)
+            .set_directory(self.file_picker_directory());
+        let path = match dialog.task {
+            FileTask::Open => picker
+                .set_title("Open project")
+                .add_filter("Shot Planner projects", &["shotplan.json", "json"])
+                .pick_file(),
+            FileTask::Import => picker
+                .set_title("Import legacy timeline")
+                .add_filter("Legacy timelines", &["timeline"])
+                .pick_file(),
+            FileTask::SaveAs => picker
+                .set_title("Save project as")
+                .add_filter("Shot Planner project", &["shotplan.json"])
+                .set_file_name(self.suggested_project_filename())
+                .save_file(),
+        };
+        let saved = if let Some(path) = path {
+            if dialog.task == FileTask::SaveAs {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                let title = name
+                    .strip_suffix(storage::PROJECT_SUFFIX)
+                    .or_else(|| path.file_stem().and_then(|stem| stem.to_str()))
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or(&self.project.title)
+                    .to_owned();
+                self.save_as(path, &title)
+            } else {
+                self.open_project_path(dialog.task, path)
+            }
+        } else {
+            false
+        };
+        if std::mem::take(&mut self.close_after_save)
+            && saved
+            && !self.dirty
+            && !self.node_has_changes()
+        {
+            self.finish_close(ctx);
+        }
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn file_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.file.take() else {
             return;
@@ -126,6 +205,7 @@ impl Planner {
         }
     }
 
+    #[cfg(not(windows))]
     fn apply_file_dialog(&mut self, dialog: &mut FileDialog) -> bool {
         let trimmed = dialog.path.trim().trim_matches('"');
         if trimmed.is_empty() {
@@ -142,26 +222,39 @@ impl Planner {
                 self.error = Some("Enter a project title".into());
                 return false;
             }
-            let old_title =
-                std::mem::replace(&mut self.project.title, dialog.title.trim().to_owned());
-            if self.save(path) {
-                self.autosave = false;
-                return true;
-            }
+            return self.save_as(path, dialog.title.trim());
+        }
+        self.open_project_path(dialog.task, path)
+    }
+
+    fn save_as(&mut self, path: PathBuf, title: &str) -> bool {
+        let old_title = std::mem::replace(&mut self.project.title, title.to_owned());
+        if self.save(path) {
+            self.autosave = false;
+            true
+        } else {
             self.project.title = old_title;
+            false
+        }
+    }
+
+    fn open_project_path(&mut self, task: FileTask, path: PathBuf) -> bool {
+        let status = self.worker.status();
+        if status.running || status.recording.is_some() {
+            self.error = Some("Stop the sequence and recorder before switching projects".into());
             return false;
         }
-        let result = if dialog.task == FileTask::Open {
+        let result = if task == FileTask::Open {
             storage::load_project(&path)
         } else {
             storage::import_legacy(&path)
         };
         match result {
             Ok(project) => {
-                let imported = dialog.task == FileTask::Import;
-                self.replace_project(project, (!imported).then_some(path), false);
-                self.dirty = imported;
+                let imported = task == FileTask::Import;
                 self.error = None;
+                self.replace_loaded_project(project, (!imported).then_some(path), false);
+                self.dirty = imported;
                 self.notice = Some(
                     if imported {
                         "Legacy timeline imported"

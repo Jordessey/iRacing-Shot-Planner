@@ -32,11 +32,13 @@ In a camera cut, choose **Most Exciting**, **Crashes**, or **Leader** under **Dr
 
 The **Drivers** and **Cameras** panels let you switch the replay view without editing the sequence. Choose an active driver to keep the current camera group, or choose a camera group to keep the car currently on screen. Inactive drivers appear dimmed, and the current driver and camera group are highlighted. On wide windows the panels share the column left of the event list. On narrow windows they sit side by side above it.
 
+**Save Group** keeps a reusable copy in the workspace camera library. It appears in other replay sessions even before you save a project. Projects carry the groups their events use, so exported projects work on another computer and older saves retain their own definitions. Disable **Delay switch after a trackside cut** under a group's rotation timing to keep its original interval. The option starts enabled for new and older groups.
+
 Space starts or pauses preview, Left and Right step one frame, and Ctrl+S saves. Tab and Shift+Tab move focus through the editor. On narrow windows the inspector moves below the event list.
 
 ### Save, resume, and import
 
-Live replay projects open and save automatically by iRacing subsession ID when available. Demo projects save separately. **File → Save as** accepts a full or relative path and a title for the portable JSON project. Use **Open project** to resume an explicitly saved file, including while the simulator is disconnected. Use **Import legacy timeline** for a file from the original application's Saves directory. Review the imported cuts and save the project in the new format.
+Live replay projects open and save automatically by iRacing subsession ID when available. Demo projects save separately. New live autosaves and **Save as** suggestions use the track, player or focused car, local date and time, for example `Okayama International - Super Formula Honda - 01-01-2027 - 4.30pm.shotplan.json`. Existing autosaves reopen at their original paths. On Windows, **Open project**, **Save as**, and **Import legacy timeline** use native file pickers with Explorer folder navigation. On Linux, enter a path in the app. Use **Open project** to resume an explicitly saved file, including while the simulator is disconnected. Review imported cuts and save the project in the new format.
 
 On Windows, the default data directory is `%LOCALAPPDATA%/iRacing Shot Planner`. Launching Shot Planner again brings the existing window for that data directory forward. On Linux the default directory is `$XDG_DATA_HOME/iracing-shot-planner` or `~/.local/share/iracing-shot-planner`. Use `--data-dir PATH` for isolated projects and settings.
 

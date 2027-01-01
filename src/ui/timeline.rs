@@ -1147,6 +1147,7 @@ impl Planner {
                             Interval::Random { .. } => Interval::DEFAULT_FIXED,
                         },
                         order: group.order,
+                        switch_delay: group.switch_delay,
                     });
                 }
             }
@@ -1161,6 +1162,7 @@ impl Planner {
                     interval: Interval::DEFAULT_FIXED,
                     other_interval: Interval::DEFAULT_RANDOM,
                     order: CameraOrder::Sequential,
+                    switch_delay: true,
                 });
             }
         });
@@ -1211,9 +1213,7 @@ impl Planner {
                     if let Some(name) = &draft.source
                         && ui.themed_widget(used.is_empty(), egui::Button::new(RichText::new("Delete Group").color(if used.is_empty() && ui.is_enabled() { ERROR } else { MUTED }))).clicked()
                     {
-                        self.project.groups.remove(name);
-                        self.mark_dirty();
-                        keep = false;
+                        keep = !self.delete_group(name);
                     }
                     if !used.is_empty() {
                         let frames = used.iter().take(5).map(|frame| frame.to_string()).collect::<Vec<_>>().join(", ");
@@ -1332,6 +1332,13 @@ impl Planner {
                 ui.radio_value(&mut draft.order, CameraOrder::Sequential, "Sequential");
                 ui.radio_value(&mut draft.order, CameraOrder::Random, "Random");
             });
+            ui.checkbox(
+                &mut draft.switch_delay,
+                "Delay switch after a trackside cut",
+            )
+            .on_hover_text(
+                "Adds three seconds when iRacing changes views inside the current camera group.",
+            );
             ui.colored_label(
                 MUTED,
                 "The group starts with the first camera. Random order avoids immediate repeats.",
@@ -1360,6 +1367,43 @@ impl Planner {
             self.error = Some("That group name is already in use".into());
             return false;
         }
+        let group = Group {
+            cameras: draft.cameras.clone(),
+            interval: draft.interval,
+            order: draft.order,
+            switch_delay: draft.switch_delay,
+        };
+        let source = draft.source.as_deref();
+        let original = source.and_then(|old| self.project.groups.get(old));
+        let library = match storage::edit_camera_library(&self.root, |library| {
+            if let Some(existing) = library.groups.get(name)
+                && !(source == Some(name) && Some(existing) == original)
+                && existing != &group
+            {
+                return Err(StorageError::Invalid(
+                    "A different shared group uses this name. Choose a new name.".into(),
+                ));
+            }
+            if let (Some(old), Some(original)) = (source, original)
+                && old != name
+            {
+                library.retire(old, original);
+            }
+            library.set(name.to_owned(), group.clone());
+            Ok(true)
+        }) {
+            Ok(library) => library,
+            Err(error) => {
+                self.error = Some(format!("Saving camera group: {error}"));
+                return false;
+            }
+        };
+        self.camera_library = library.groups;
+        let used = source.is_some_and(|old| {
+            self.project.nodes.values().any(|node|
+            matches!(&node.event, Event::Cut { target: Target::Group(group), .. } if group == old)
+        )
+        });
         if let Some(old) = &draft.source
             && old != name
         {
@@ -1379,19 +1423,41 @@ impl Planner {
             {
                 node.target = Target::Group(name.to_owned());
             }
+            if let Some(shared) = self.camera_library.get(old) {
+                self.project.groups.insert(old.clone(), shared.clone());
+            }
         }
-        self.project.groups.insert(
-            name.to_owned(),
-            Group {
-                cameras: draft.cameras.clone(),
-                interval: draft.interval,
-                order: draft.order,
-            },
-        );
+        self.project.groups.insert(name.to_owned(), group);
         draft.source = Some(name.to_owned());
         self.error = None;
-        self.mark_dirty();
+        if used {
+            self.mark_dirty();
+        } else {
+            self.sync_preview();
+        }
         true
+    }
+
+    fn delete_group(&mut self, name: &str) -> bool {
+        let Some(group) = self.project.groups.get(name) else {
+            return false;
+        };
+        match storage::edit_camera_library(&self.root, |library| Ok(library.retire(name, group))) {
+            Ok(library) => {
+                self.camera_library = library.groups;
+                self.project.groups.remove(name);
+                if let Some(shared) = self.camera_library.get(name) {
+                    self.project.groups.insert(name.to_owned(), shared.clone());
+                }
+                self.error = None;
+                self.sync_preview();
+                true
+            }
+            Err(error) => {
+                self.error = Some(format!("Deleting camera group: {error}"));
+                false
+            }
+        }
     }
 }
 

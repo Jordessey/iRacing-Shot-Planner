@@ -38,6 +38,7 @@ fn group_project(interval: Interval) -> Project {
             cameras: ["Trackside", "Chase", "Cockpit"].map(str::to_owned).into(),
             interval,
             order: CameraOrder::Sequential,
+            switch_delay: true,
         },
     );
     project.nodes.insert(

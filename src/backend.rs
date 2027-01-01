@@ -18,6 +18,7 @@ pub struct Driver {
     pub raw_number: u16,
     pub number: String,
     pub name: String,
+    pub car_model: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,6 +32,7 @@ pub struct Session {
     pub id: Option<u64>,
     pub name: String,
     pub replay: bool,
+    pub player_car_model: Option<String>,
     pub drivers: Vec<Driver>,
     pub cameras: Vec<Camera>,
 }
@@ -70,6 +72,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn project_car_model(&self) -> Option<&str> {
+        self.session
+            .player_car_model
+            .as_deref()
+            .or_else(|| self.focused_driver()?.car_model.as_deref())
+    }
+
     pub fn focused_driver(&self) -> Option<&Driver> {
         let index = self.car?;
         self.session
@@ -166,6 +175,7 @@ impl Default for Demo {
             raw_number,
             number: raw_number.to_string(),
             name: name.into(),
+            car_model: Some("Demo Formula".into()),
         })
         .collect();
         let cameras = ["Trackside", "Chase", "Cockpit", "Helicopter", "Pit Lane"]
@@ -184,6 +194,7 @@ impl Default for Demo {
                     id: None,
                     name: "Sunset Sprint • Demo replay".into(),
                     replay: true,
+                    player_car_model: None,
                     drivers,
                     cameras,
                 }),
